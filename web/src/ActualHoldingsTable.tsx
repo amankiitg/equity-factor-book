@@ -10,6 +10,7 @@
 
 import { useMemo, useState } from "react";
 
+import { holdingsRows } from "./conversions";
 import { HowToRead } from "./Panel";
 
 import {
@@ -300,7 +301,7 @@ export function ActualHoldingsTable({
   const [allColumns, setAllColumns] = useState(false);
 
   const rows = useMemo(
-    () => rowsOf(actual, names, nav, monthly?.holdings?.rows ?? []),
+    () => rowsOf(actual, names, nav, holdingsRows(monthly)),
     [actual, names, nav, monthly],
   );
   const shown = useMemo(() => {

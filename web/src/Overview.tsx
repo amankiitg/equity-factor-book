@@ -14,6 +14,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { holdingsRows } from "./conversions";
 import type { Exceptions } from "./exceptions";
 import { dollars, percent, pnlClass, signedDollars } from "./format";
 import { InfoIcon } from "./Panel";
@@ -1089,7 +1090,7 @@ export function overviewExceptions(
       `${reconciled.unresolved} reconciliation check(s) unresolved, see Operations`,
     );
   }
-  for (const row of snapshot.monthly?.holdings?.rows ?? []) {
+  for (const row of holdingsRows(snapshot.monthly, snapshot)) {
     if (row.retired) {
       // A retired name the account no longer carries is history, not a thing to
       // look at: on 11-25 KVUE converted to KMB, so the account holds none of it
@@ -1137,7 +1138,7 @@ export function overviewExceptions(
   // there was never an order to fill. Listing it as "left with no order behind it"
   // asks a reader to chase a conversion the page already describes.
   const acquired = new Set(
-    (snapshot.monthly?.holdings?.rows ?? [])
+    holdingsRows(snapshot.monthly, snapshot)
       .filter((row) => row.retired && /acquired by/i.test(row.note ?? ""))
       .map((row) => row.ticker),
   );
