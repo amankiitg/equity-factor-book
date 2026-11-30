@@ -7,6 +7,7 @@
 // numbers in their cells and lets the colour carry the size: the darkest cell is the
 // largest exposure, and a pale cell is a small one rather than a missing one.
 
+import { holdingsRows } from "./conversions";
 import { Details } from "./Details";
 import { anchoredHedge } from "./HedgePanel";
 import { HowToRead } from "./Panel";
@@ -226,7 +227,7 @@ export function wantedOrders(snapshot: Snapshot): { text: string } {
   // The names tonight's run traded, from the holding rows it marked. The document
   // stores the sent dollars as a total, not per leg, so a name is printed only when
   // exactly one name was traded: that is the one case where the total is its dollars.
-  const tradedTonight = (snapshot.monthly?.holdings?.rows ?? []).filter(
+  const tradedTonight = holdingsRows(snapshot.monthly, snapshot).filter(
     (row) => !row.retired && (row.tonight ?? "").startsWith("traded tonight"),
   );
   if ((sent === null || sent === 0) && blocked.length === 0) {

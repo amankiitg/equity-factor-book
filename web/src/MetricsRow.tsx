@@ -22,6 +22,7 @@
 
 import { useState } from "react";
 
+import { holdingsRows } from "./conversions";
 import { Details } from "./Details";
 import { HowToRead } from "./Panel";
 import { EXPECTED_EXPENSE, legReasonWord } from "./labels";
@@ -111,7 +112,7 @@ export function blockedLegs(snapshot: Snapshot): BlockedLeg[] {
   if (legs.length) return legs;
   const refused = refusedLegs(snapshot);
   if (refused.length) return refused;
-  return (snapshot.monthly?.holdings?.rows ?? [])
+  return holdingsRows(snapshot.monthly, snapshot)
     .filter((row) => row.retired && Math.abs(row.gap_usd ?? 0) >= 1)
     .map((row) => ({
       ticker: row.ticker,

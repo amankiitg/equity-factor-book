@@ -18,6 +18,7 @@
 
 import { useState } from "react";
 
+import { holdingsRows } from "./conversions";
 import { ActualHoldingsTable, actualCounts } from "./ActualHoldingsTable";
 import { HowToRead } from "./Panel";
 import { dateOnly } from "./format";
@@ -53,7 +54,7 @@ export function DrawerSection({
     ? actualCounts(
         actual,
         snapshot.book?.names ?? [],
-        snapshot.monthly?.holdings?.rows ?? [],
+        holdingsRows(snapshot.monthly, snapshot),
       )
     : { held: 0, exited: 0, opening: 0, openingTickers: [], total: 0 };
   // Every flip the document says is still reopening, whether or not its row's

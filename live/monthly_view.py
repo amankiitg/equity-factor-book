@@ -88,9 +88,15 @@ def next_session(day: str | None) -> str | None:
     return None
 
 # A name the account can no longer trade because the company is gone. KVUE was
-# acquired by KMB, so the rebalance target still owns the gap and no order can
-# close it. It gets its own row rather than being dropped from the table.
+# acquired by KMB; while the account still held the old shares the row said so and
+# the target still owned the gap. Once the shares convert the row is a record, not a
+# position: the display reads "converted", and it leaves the table at the next
+# rebalance, which is the first anchor with no target weight for it.
 RETIRED = {"KVUE": "retired (acquired by KMB), owed, cannot be traded"}
+# The conversion that ends a retired name's life as a position: buyer and the session
+# the shares became the buyer's. Display only; the account read is the authority for
+# whether the name is still held, and it is checked below.
+CONVERTED = {"KVUE": {"into": "KMB", "on": "2026-11-25"}}
 
 # The 2026-10-26 hold day re-sent eight legs of the 2026-10-23 rebalance (INTC, MRVL,
 # STX, WDC, CHTR, HPE, AKAM, NVDA; $3,632) because its unfilled remainder was read
@@ -1214,9 +1220,25 @@ def holdings(
         since_date = anchor
         since_label = _short_since("held", anchor)
         if retired_note:
-            since = retired_note
-            since_kind = "retired"
-            since_label = _short_since("retired", None)
+            # The account read decides, not the note: a name the account no longer
+            # holds has been converted, and a row that still says "owed" describes a
+            # position that is not there.
+            converted = CONVERTED.get(ticker)
+            held = abs(have.get(ticker, 0.0)) > 0
+            # Converted only after the session the shares changed hands: before it,
+            # the account may simply be read a night behind and the row still owes.
+            done = bool(converted) and now_close >= str(converted["on"])
+            if converted and not held and done:
+                since = (
+                    f"converted to {converted['into']} on {converted['on']}"
+                )
+                since_kind = "converted"
+                since_date = str(converted["on"])
+                since_label = _short_since("converted", str(converted["on"]))
+            else:
+                since = retired_note
+                since_kind = "retired"
+                since_label = _short_since("retired", None)
         elif flip is not None:
             closed = flip.get("close_filled") or anchor
             opened = flip.get("open_filled")
@@ -1317,10 +1339,17 @@ def holdings(
                 "gap_usd": None if nav is None else gap * float(nav),
                 "tonight": _tonight_note(events, now_close),
                 "retired": bool(retired_note),
-                "owed": bool(retired_note),
-                "note": retired_note,
+                # Owed only while the account still holds the shares: a converted
+                # name is a record of what happened, not a position with a gap.
+                "owed": bool(retired_note) and not (since_kind == "converted"),
+                "note": retired_note if since_kind != "converted" else since,
             }
         )
+    # A converted name leaves the table at the next rebalance, which is the first
+    # anchor with no target weight for it. Until then the row is the record of the
+    # conversion and the refusal history keeps saying why it never traded.
+    if anchor >= CONVERTED.get("KVUE", {}).get("on", "9999"):
+        rows = [row for row in rows if not (row["retired"] and not row["owed"])]
     rows.sort(key=lambda row: (-abs(row["gap_weight"]), row["ticker"]))
     return {"anchor": anchor, "as_of": now_close, "rows": rows}
 

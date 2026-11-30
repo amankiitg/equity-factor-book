@@ -10,6 +10,7 @@
 
 import { useMemo, useState } from "react";
 
+import { holdingsRows } from "./conversions";
 import { dollars, percent, shortSince } from "./format";
 import { HowToRead } from "./Panel";
 import { UNMAPPED, sectorNameFor } from "./sectors";
@@ -55,7 +56,7 @@ export function HoldingsTable({
   );
   const since = useMemo(() => {
     const map = new Map<string, NonNullable<MonthlyBlock["holdings"]>["rows"][number]>();
-    for (const row of monthly?.holdings?.rows ?? []) map.set(row.ticker, row);
+    for (const row of holdingsRows(monthly)) map.set(row.ticker, row);
     return map;
   }, [monthly]);
   const anchored = since.size > 0;
