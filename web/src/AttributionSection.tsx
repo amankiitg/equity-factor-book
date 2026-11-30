@@ -1874,10 +1874,13 @@ function PeriodView({
 export function AttributionSection({
   attribution,
   snapshot,
+  asOf = null,
 }: {
   attribution?: Attribution | null;
   /** The document the fills come from, so a day's cost can be called measured. */
   snapshot?: Snapshot;
+  /** The evening being viewed, so the tab can state what the book did since it. */
+  asOf?: string | null;
 }) {
   // The view is a decision about which object to read, so it is the one piece of
   // state here; it defaults to the live book, which is the only one that is the book.

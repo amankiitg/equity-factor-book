@@ -187,11 +187,32 @@ describe("the routes that are not the snapshot", () => {
   });
 
   it("answers 404 under the API namespace instead of the page", async () => {
-    for (const path of ["/api", "/api/other", "/api/snapshot/2026-10-23"]) {
+    for (const path of ["/api", "/api/other", "/api/snapshot/not-a-date", "/api/snapshot/2026-1-4"]) {
       const response = await handle(request(path), envWith(PAYLOAD));
       expect(response.status, path).toBe(404);
       expect(await response.json()).toEqual({ error: "not found" });
     }
+  });
+
+  it("reads the archived copy for a plain date, and says so when it is absent", async () => {
+    const archives: Record<string, unknown> = {
+      "snapshots/2026-11-04.json": { schema_version: 1, target_close: "2026-11-04" },
+    };
+    const env: Env = {
+      SNAPSHOTS: {
+        get: async (key: string) =>
+          key in archives ? { text: async () => JSON.stringify(archives[key]) } : null,
+      },
+      ASSETS: { fetch: async () => new Response("the page") },
+      PUBLIC: "true",
+    };
+    const found = await handle(request("/api/snapshot/2026-11-04"), env);
+    expect(found.status).toBe(200);
+    expect(await found.json()).toMatchObject({ target_close: "2026-11-04" });
+    expect(found.headers.get("cache-control")).toBe("public, max-age=300");
+    const missing = await handle(request("/api/snapshot/2026-10-01"), env);
+    expect(missing.status).toBe(404);
+    expect(await missing.json()).toEqual({ missing: true });
   });
 });
 

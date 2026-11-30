@@ -30,6 +30,8 @@ import { HedgePanel } from "./HedgePanel";
 import { ConstructionTelemetry, MetricsRow } from "./MetricsRow";
 import { MonthlyPanels } from "./Monthly";
 import { Overview } from "./Overview";
+import { loadSnapshot, viewEvents, type ViewEvent } from "./asof";
+import { SinceLine } from "./SinceLine";
 import { Glossary, Panel } from "./Panel";
 import { SectorSection } from "./SectorSection";
 import { StatusStrip } from "./StatusStrip";
@@ -78,7 +80,22 @@ function FreshnessLine({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
-export function SnapshotView({ snapshot, now }: { snapshot: Snapshot; now: Date }) {
+export function SnapshotView({
+  snapshot,
+  now,
+  asOf = null,
+  events = [],
+  onSelect,
+  onLatest,
+}: {
+  snapshot: Snapshot;
+  now: Date;
+  /** The evening being viewed, or null on the latest document. */
+  asOf?: string | null;
+  events?: ViewEvent[];
+  onSelect?: (date: string) => void;
+  onLatest?: () => void;
+}) {
   const state = runState(snapshot, now);
   const facts = bookFacts(snapshot);
   const exceptions = classify(snapshot);
@@ -97,6 +114,26 @@ export function SnapshotView({ snapshot, now }: { snapshot: Snapshot; now: Date 
             <small>market-neutral equity &middot; monthly rebuild &middot; paper account</small>
           </div>
         </div>
+        {events.length > 0 && onSelect ? (
+          <label className="efb-asof" data-asof-picker="true">
+            <span>view as of</span>
+            <select
+              value={asOf ?? "latest"}
+              onChange={(event) => {
+                const value = event.target.value;
+                if (value === "latest") onLatest?.();
+                else onSelect(value);
+              }}
+            >
+              <option value="latest">latest</option>
+              {events.map((row) => (
+                <option key={row.date} value={row.date}>
+                  {row.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <div className="efb-tabs" role="tablist" aria-label="view">
           {TABS.map((tab, index) => (
             <button
@@ -118,6 +155,16 @@ export function SnapshotView({ snapshot, now }: { snapshot: Snapshot; now: Date 
           ))}
         </div>
       </header>
+      {asOf ? (
+        <div className="efb-asof-banner" data-asof-banner={asOf}>
+          <span>
+            viewing <strong>{asOf}</strong>, not latest
+          </span>
+          <button type="button" onClick={() => onLatest?.()} data-asof-latest="true">
+            back to latest
+          </button>
+        </div>
+      ) : null}
       <StatusStrip
         snapshot={snapshot}
         now={now}
@@ -134,6 +181,7 @@ export function SnapshotView({ snapshot, now }: { snapshot: Snapshot; now: Date 
           reconciled={reconciled}
           exceptions={exceptions}
           now={now}
+          asOf={asOf}
         />
       </div>
 
@@ -152,7 +200,8 @@ export function SnapshotView({ snapshot, now }: { snapshot: Snapshot; now: Date 
             day for its close. The book monitor is unaffected.
           </p>
         )}
-        <AttributionSection attribution={snapshot.attribution} snapshot={snapshot} />
+        {asOf ? <SinceLine snapshot={snapshot} asOf={asOf} /> : null}
+        <AttributionSection attribution={snapshot.attribution} snapshot={snapshot} asOf={asOf} />
         <div data-columns="attribution" className="grid gap-3 lg:grid-cols-2">
           <div className="flex flex-col gap-3">
             <RiskConcentration snapshot={snapshot} />
@@ -249,6 +298,11 @@ type Load =
 
 export function App({ now = () => new Date() }: { now?: () => Date }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
+  // The latest document is kept apart from the one on screen: "latest" is always the
+  // first read, and choosing an evening swaps in its archive without losing it.
+  const [latest, setLatest] = useState<Snapshot | null>(null);
+  const [asOf, setAsOf] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
@@ -263,7 +317,10 @@ export function App({ now = () => new Date() }: { now?: () => Date }) {
           return;
         }
         const snapshot = (await response.json()) as Snapshot;
-        if (live) setLoad({ kind: "loaded", snapshot });
+        if (live) {
+          setLatest(snapshot);
+          setLoad({ kind: "loaded", snapshot });
+        }
       })
       .catch((error: unknown) => {
         if (live) setLoad({ kind: "error", detail: String(error) });
@@ -294,7 +351,38 @@ export function App({ now = () => new Date() }: { now?: () => Date }) {
       </div>
     );
   }
-  return <SnapshotView snapshot={load.snapshot} now={now()} />;
+  const events = viewEvents(latest ?? load.snapshot);
+  const choose = (date: string): void => {
+    setError(null);
+    loadSnapshot(date)
+      .then((snapshot) => {
+        setAsOf(date);
+        setLoad({ kind: "loaded", snapshot });
+      })
+      .catch((caught: unknown) => setError(String(caught)));
+  };
+  const back = (): void => {
+    setError(null);
+    setAsOf(null);
+    if (latest) setLoad({ kind: "loaded", snapshot: latest });
+  };
+  return (
+    <>
+      {error ? (
+        <p className="p-3 text-sm text-red-700" data-asof-error="true">
+          {error}
+        </p>
+      ) : null}
+      <SnapshotView
+        snapshot={load.snapshot}
+        now={now()}
+        asOf={asOf}
+        events={events}
+        onSelect={choose}
+        onLatest={back}
+      />
+    </>
+  );
 }
 
 export default App;
