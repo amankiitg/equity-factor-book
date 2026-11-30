@@ -51,6 +51,11 @@ export interface Deps {
 
 export const SNAPSHOT_KEY = "latest.json";
 export const SNAPSHOT_PATH = "/api/snapshot";
+/** GET /api/snapshot/<date> reads that evening's own archived copy. */
+export const ARCHIVE_ROOT = "/api/snapshot/";
+/** The only shape an archived key may take, so a path cannot name another object. */
+const ARCHIVE_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const ARCHIVE_KEY = (date: string): string => "snapshots/" + date + ".json";
 
 const NO_STORE = "no-store";
 /**
@@ -126,13 +131,22 @@ export async function handle(
   deps: Deps = {},
 ): Promise<Response> {
   const url = new URL(request.url);
-  if (url.pathname !== SNAPSHOT_PATH) {
+  const archived = url.pathname.startsWith(ARCHIVE_ROOT)
+    ? url.pathname.slice(ARCHIVE_ROOT.length)
+    : null;
+  if (url.pathname !== SNAPSHOT_PATH && archived === null) {
     // The page, and the only other thing this Worker serves. A read under the API
     // namespace that is not the snapshot is a 404 rather than the SPA fallback, so
     // no route can answer JSON by accident.
     return url.pathname === API_ROOT || url.pathname.startsWith(`${API_ROOT}/`)
       ? json({ error: "not found" }, 404)
       : env.ASSETS.fetch(request);
+  }
+  // An archived date is read by its own key, and only when it is a plain date: the
+  // path is the only input to the key, so it is checked before anything else and a
+  // path that is not a date never reaches the assertion.
+  if (archived !== null && !ARCHIVE_DATE.test(archived)) {
+    return json({ error: "not found" }, 404);
   }
   // One read, one method. A HEAD is the same read without a body, which a health
   // check uses; anything else is refused rather than treated as a read.
@@ -154,7 +168,8 @@ export async function handle(
   if (!allowed) {
     return json({ error: "forbidden" }, 403);
   }
-  const object = await env.SNAPSHOTS.get(SNAPSHOT_KEY);
+  const key = archived === null ? SNAPSHOT_KEY : ARCHIVE_KEY(archived);
+  const object = await env.SNAPSHOTS.get(key);
   if (object === null) {
     // A missing object is a state the page renders as a failure, not an error
     // the page cannot see: the run has not written a snapshot yet.

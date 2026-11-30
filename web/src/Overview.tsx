@@ -14,6 +14,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 
+import { SinceLine } from "./SinceLine";
 import { holdingsRows } from "./conversions";
 import type { Exceptions } from "./exceptions";
 import { dollars, percent, pnlClass, signedDollars } from "./format";
@@ -1324,12 +1325,15 @@ export function Overview({
   reconciled,
   exceptions,
   now,
+  asOf = null,
 }: {
   snapshot: Snapshot;
   state: RunState;
   reconciled: Reconciliation;
   exceptions: Exceptions;
   now: Date;
+  /** The evening being viewed, or null on the latest document. */
+  asOf?: string | null;
 }) {
   const nav = snapshot.book?.gross_notional && snapshot.book?.gross
     ? snapshot.book.gross_notional / snapshot.book.gross
@@ -1356,6 +1360,11 @@ export function Overview({
       </p>
 
       <ExceptionBanner state={state} lines={lines} />
+
+      {/* A chosen evening changes the question the tab answers: the figures are that
+          document's, and this line says what the book has done since. Re-summed from
+          the daily rows in the browser, so no new number is computed anywhere else. */}
+      {asOf ? <SinceLine snapshot={snapshot} asOf={asOf} /> : null}
 
       {/* The figures are one joined grid, not separate cards: at three columns it is
           two rows of three, ruled between every pair, and at one column it is a

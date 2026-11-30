@@ -564,6 +564,50 @@ details > summary {
 }
 
 
+/* The as-of picker sits in the masthead beside the tabs, and the banner under it
+   says which evening is on screen. Both are monospace, like every other control. */
+.efb-asof {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--efb-muted);
+}
+
+.efb-asof select {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-transform: none;
+  letter-spacing: 0;
+  border: 1px solid var(--efb-line);
+  background: var(--efb-paper);
+  color: var(--efb-ink);
+  padding: 0.15rem 0.3rem;
+}
+
+.efb-asof-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  border: 1px solid var(--efb-ink);
+  background: var(--efb-acid);
+  color: var(--efb-ink);
+  padding: 0.3rem 0.6rem;
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+}
+
+.efb-asof-banner button {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* ------------------------------------------------------------------------
  * The look's four marks: numbered tabs, a joined figure grid, one orange
  * attention box and a drift bar counted in ten.
