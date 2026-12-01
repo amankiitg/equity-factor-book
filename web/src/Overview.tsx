@@ -14,7 +14,7 @@
 
 import { useLayoutEffect, useRef, useState } from "react";
 
-import { SinceLine } from "./SinceLine";
+import { pnlSince } from "./since";
 import { holdingsRows } from "./conversions";
 import type { Exceptions } from "./exceptions";
 import { dollars, percent, pnlClass, signedDollars } from "./format";
@@ -144,10 +144,12 @@ interface CumulativePoint {
 }
 
 /** Cumulative P&L in bp, built from the daily rows the attribution wrote. */
-export function cumulativePoints(snapshot: Snapshot): CumulativePoint[] {
-  const rows = [...(snapshot.attribution?.live?.daily ?? [])].sort((a, b) =>
-    String(a.trade_date ?? "").localeCompare(String(b.trade_date ?? "")),
-  );
+export function cumulativePoints(snapshot: Snapshot, from: string | null = null): CumulativePoint[] {
+  const rows = [...(snapshot.attribution?.live?.daily ?? [])]
+    // Re-based to zero at the start: the series begins on the first row at or after
+    // the chosen close and every running total below is measured from that zero.
+    .filter((row) => !from || String(row.trade_date ?? "").slice(0, 10) >= from)
+    .sort((a, b) => String(a.trade_date ?? "").localeCompare(String(b.trade_date ?? "")));
   let total = 0;
   let factor = 0;
   let idio = 0;
@@ -402,14 +404,16 @@ function pointTitle(
   return `${date}: total ${total.toFixed(1)} bp, factor ${factor.toFixed(1)} bp, stock-specific ${idio.toFixed(1)} bp, cost ${cost.toFixed(1)} bp`;
 }
 
-function CumulativeChart({ snapshot }: { snapshot: Snapshot }) {
-  const points = cumulativePoints(snapshot);
+function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since?: string | null }) {
+  const points = cumulativePoints(snapshot, since);
   const { ref, width } = useChartWidth(680);
   if (points.length === 0) {
     return (
       <div ref={ref} className="mt-1 w-full">
         <p data-overview-cumulative="absent" className="text-xs text-slate-500">
-          no attributed session yet, so there is no P&L line to draw.
+          {since
+            ? `no attributed session on or after ${since}, so there is no line to draw from it.`
+            : "no attributed session yet, so there is no P&L line to draw."}
         </p>
       </div>
     );
@@ -477,7 +481,8 @@ function CumulativeChart({ snapshot }: { snapshot: Snapshot }) {
         height={height}
         viewBox={`0 0 ${width} ${height}`}
         className="block w-full"
-        data-overview-cumulative="true"
+        data-overview-cumulative={since ? "since" : "true"}
+        data-since-chart={since ?? undefined}
       >
         <rect
           x={frame.x(last.date)}
@@ -1325,15 +1330,17 @@ export function Overview({
   reconciled,
   exceptions,
   now,
-  asOf = null,
+  start = null,
+  startReason = null,
 }: {
   snapshot: Snapshot;
   state: RunState;
   reconciled: Reconciliation;
   exceptions: Exceptions;
   now: Date;
-  /** The evening being viewed, or null on the latest document. */
-  asOf?: string | null;
+  /** The close the "since" readings start from, or null when the document has none. */
+  start?: string | null;
+  startReason?: string | null;
 }) {
   const nav = snapshot.book?.gross_notional && snapshot.book?.gross
     ? snapshot.book.gross_notional / snapshot.book.gross
@@ -1346,6 +1353,13 @@ export function Overview({
   const totalSince = cumulative?.pnl_total ?? null;
   const lastDate = latest?.trade_date ? dayShort(latest.trade_date) : null;
   const written = freshness(snapshot);
+  // The same daily rows, summed from the chosen close instead of from the first
+  // session. It is an addition to the tab, not a replacement: the go-live figures
+  // above it are untouched, so the page says both what the book has done since it
+  // opened and what it has done since the close the reader picked.
+  const since = pnlSince(snapshot, start);
+  const sinceBp = (value: number | null | undefined): string =>
+    value === null || value === undefined ? "n/a" : `${value >= 0 ? "+" : ""}${value.toFixed(1)} bp`;
   const exposureNow = exposureRows(snapshot);
   const worstNow = exposureNow.length
     ? Math.max(...exposureNow.map((row) => Math.abs(row.now ?? 0)))
@@ -1360,11 +1374,6 @@ export function Overview({
       </p>
 
       <ExceptionBanner state={state} lines={lines} />
-
-      {/* A chosen evening changes the question the tab answers: the figures are that
-          document's, and this line says what the book has done since. Re-summed from
-          the daily rows in the browser, so no new number is computed anywhere else. */}
-      {asOf ? <SinceLine snapshot={snapshot} asOf={asOf} /> : null}
 
       {/* The figures are one joined grid, not separate cards: at three columns it is
           two rows of three, ruled between every pair, and at one column it is a
@@ -1462,6 +1471,51 @@ export function Overview({
             ))}
           </dl>
         </Kpi>
+        {start ? (
+          <Kpi
+            hook="since-start"
+            title={`P&L since ${dayShort(start)}`}
+            value={sinceBp(since?.total)}
+            valueClass={pnlClass((since?.total ?? 0) / 1e4)}
+            detail={
+              since === null
+                ? "no attributed session on or after that close"
+                : `${since.days} session${since.days === 1 ? "" : "s"}, ${signedDollars(
+                    nav === null ? null : (since.total / 1e4) * nav,
+                  )} in dollars`
+            }
+            info={
+              <>
+                The same daily attribution rows, added up from the chosen close rather
+                than from the first live session. {startReason ? `The start is ${dayShort(start)}: ${startReason}. ` : ""}
+                The four terms below add to the total exactly, because the fourth is the
+                rows&apos; own unexplained residual rather than anything derived here.
+                Example: over those {since?.days ?? 0} session(s) the book made{" "}
+                {sinceBp(since?.total)}.
+              </>
+            }
+          >
+            <div className="mt-1 grid grid-cols-[auto_1fr] gap-x-2 text-[0.65rem] uppercase tracking-wide text-slate-400">
+              <span>part</span>
+              <span className="text-right">bp</span>
+            </div>
+            <dl data-since-start-split="true" className="grid grid-cols-[auto_1fr] gap-x-2 gap-y-0.5 text-xs">
+              {[
+                { label: "factor", value: since?.factor ?? null },
+                { label: "stock-specific", value: since?.idio ?? null },
+                { label: "cost", value: since?.cost ?? null },
+                { label: "unexplained", value: since?.unexplained ?? null },
+              ].map((row) => (
+                <div key={row.label} className="contents">
+                  <dt className="text-slate-500">{row.label}</dt>
+                  <dd className={`text-right font-mono tabular-nums ${pnlClass((row.value ?? 0) / 1e4)}`}>
+                    {sinceBp(row.value)}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </Kpi>
+        ) : null}
         <Kpi
           hook="drift"
           title="drift guard"
@@ -1532,6 +1586,29 @@ export function Overview({
         />
         <CumulativeChart snapshot={snapshot} />
       </section>
+
+      {/* The same picture from the chosen close: re-based to zero at the start, so the
+          shape after the start is not dwarfed by the sessions before it. Kept beside
+          the go-live line rather than replacing it, so the tab answers both. */}
+      {start ? (
+        <section
+          data-window={`EFB / P&L since ${dayShort(start)}`}
+          data-since-overview="true"
+          className="efb-window rounded border border-slate-200 bg-white px-3 py-2"
+        >
+          <Title
+            title={`cumulative P&L since ${dayShort(start)}`}
+            info={
+              <>
+                The same running totals, started at the chosen close and re-based to zero
+                there, so a week of hold days is not flattened by the month before it. The
+                dashed vertical marks are rebalance closes since the start.
+              </>
+            }
+          />
+          <CumulativeChart snapshot={snapshot} since={start} />
+        </section>
+      ) : null}
 
       <div className="grid gap-3 lg:grid-cols-2">
         <section

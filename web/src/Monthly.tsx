@@ -12,10 +12,19 @@
 
 import { Fragment } from "react";
 
+import { bps } from "./MetricsRow";
 import { HowToRead } from "./Panel";
 import { dateOnly, dollars, percent, signedDollars } from "./format";
 import { legReasonWord } from "./labels";
-import type { GuardFiring, MonthlyBlock } from "./types";
+import {
+  defaultStart,
+  eventsBetween,
+  holdingsSince,
+  legsBetween,
+  type HoldingMove,
+  type SinceHoldings,
+} from "./since";
+import type { GuardFiring, MonthlyBlock, Snapshot } from "./types";
 
 /** A date as the page writes dates in a sentence: month and day, no year. */
 const dayShort = (value: string | null | undefined): string => (value ? value.slice(5, 10) : "-");
@@ -836,3 +845,256 @@ export function MonthlyPanels({ monthly }: { monthly?: MonthlyBlock | null }) {
     </div>
   );
 }
+
+// ---------------------------------------------------------------------------
+// The tab measured from a chosen close.
+//
+// "Since the rebalance" was the only question the tab could answer, because the
+// document only carries one anchor. A start date makes it a question with a knob:
+// any rebalance or guard firing the document records can be the beginning, and what
+// follows is read from the same published rows.
+//
+// Two methods, and the page names which one it used. The last rebalance is the
+// document's own anchor, so its numbers are the anchored block read as it always was
+// and nothing is recomputed: that is what keeps the default view the page it has
+// always been. Any earlier close has no block of its own, so the account at that
+// close is compared with the account now, name by name.
+
+const METHOD_RECORD = "counts from the rebalance record";
+const METHOD_SNAPSHOTS = "counts from comparing the two snapshots";
+
+function SinceHeading({
+  start,
+  reason,
+  method,
+  note,
+}: {
+  start: string | null;
+  reason: string | null;
+  method: string;
+  note: string;
+}) {
+  const day = start ? dateOnly(start) : null;
+  return (
+    <header data-since-heading="true" className="efb-window rounded border border-slate-200 bg-white px-3 py-2">
+      <h2 className="text-base font-semibold">
+        Since {day ?? "the last rebalance"}
+        {reason ? <span className="font-normal text-slate-600">: {reason}</span> : null}
+      </h2>
+      <p data-since-method={method} className="mt-0.5 text-xs text-slate-600">
+        {method}: {note}.
+      </p>
+    </header>
+  );
+}
+
+/** The four moves, with the names behind each count. */
+function HoldingsSince({
+  moves,
+  start,
+}: {
+  moves: SinceHoldings;
+  start: string;
+}) {
+  const openedUsd = moves.opened.reduce((total, row) => total + Math.abs(row.usdTo ?? 0), 0);
+  const exitedUsd = moves.exited.reduce((total, row) => total + Math.abs(row.usdFrom ?? 0), 0);
+  const resizedUsd = moves.resized.reduce(
+    (total, row) => total + Math.abs((row.usdTo ?? 0) - (row.usdFrom ?? 0)),
+    0,
+  );
+  const names = (rows: HoldingMove[]): string =>
+    rows.length ? rows.slice(0, 12).map((row) => row.ticker).join(", ") +
+      (rows.length > 12 ? ` + ${rows.length - 12} more` : "") : "none";
+  return (
+    <Card
+      title={`the account, from the ${dayShort(start)} close to now`}
+      howToRead={`two published account reads compared name by name: the one that evening wrote and the one tonight. A name held in both with the same side is resized even if its dollars barely moved, because the question is which names changed; a side that changed is a flip rather than a resize. Opened and exited are names that are in one read and not the other. Example: ${moves.opened.length} opened and ${moves.exited.length} exited between them.`}
+    >
+      <dl data-holdings-since="true" className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+        <Stat label="opened" value={String(moves.opened.length)} detail={dollars(openedUsd)} />
+        <Stat label="exited" value={String(moves.exited.length)} detail={dollars(exitedUsd)} />
+        <Stat label="resized" value={String(moves.resized.length)} detail={`${dollars(resizedUsd)} of size changed`} />
+        <Stat label="flipped" value={String(moves.flipped.length)} detail="side changed" />
+      </dl>
+      <dl className="mt-2 flex flex-col gap-1 text-xs">
+        {[
+          ["opened", moves.opened],
+          ["exited", moves.exited],
+          ["resized", moves.resized],
+          ["flipped", moves.flipped],
+        ].map(([label, rows]) => (
+          <div key={String(label)} data-since-names={String(label)} className="flex flex-wrap gap-x-2">
+            <dt className="w-16 shrink-0 text-slate-500">{String(label)}</dt>
+            <dd className="min-w-0 flex-1 break-words font-mono text-slate-700">
+              {names(rows as HoldingMove[])}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </Card>
+  );
+}
+
+/** Every rebalance and guard firing between the two dates, each with its own line. */
+function EventsSince({ snapshot, monthly, start }: { snapshot: Snapshot; monthly: MonthlyBlock; start: string }) {
+  const cards = eventsBetween(snapshot, start);
+  const firings = monthly.guard_era?.firings ?? monthly.since_anchor?.guard_history ?? [];
+  const card = monthly.rebalance_card?.close === start ? monthly.rebalance_card : monthly.rebalance_card ?? null;
+  return (
+    <Card
+      title={`the events between ${dayShort(start)} and now`}
+      howToRead="one card per evening the book was rebuilt or repaired, oldest first, so a stretch of hold days that looks empty on the other tabs has its two or three big nights named."
+    >
+      <ul data-since-events={cards.length} className="flex flex-col gap-2 text-xs">
+        {cards.map((event) => {
+          const firing = firings.find((row) => row.date === event.date) ?? null;
+          const rebalance = event.kind === "rebalance" ? card : null;
+          const numbers = rebalance
+            ? [
+                `${rebalance.orders ?? 0} orders, ${rebalance.sent_legs ?? 0} sent`,
+                `${dollars(rebalance.notional)} notional`,
+                rebalance.pct_nav === null || rebalance.pct_nav === undefined
+                  ? null
+                  : `${percent(rebalance.pct_nav)} of NAV`,
+                `cost ${bps(rebalance.realized_cost_bps)} realized against ${bps(rebalance.expected_cost_bps)} expected`,
+              ]
+            : firing
+              ? [
+                  `worst factor exposure ${percent(firing.exposure_before)} to ${percent(firing.exposure_after)}`,
+                  `${firing.legs_sent ?? 0} legs sent${firing.legs_wanted ? ` of ${firing.legs_wanted}` : ""}`,
+                  dollars(firing.usd),
+                  firing.cost_bps === null || firing.cost_bps === undefined
+                    ? "cost not published"
+                    : `cost ${bps(firing.cost_bps)}`,
+                ]
+              : [];
+          return (
+            <li
+              key={event.date}
+              data-since-event={event.date}
+              data-event-kind={event.kind}
+              className="border-b border-slate-100 pb-1.5 last:border-0"
+            >
+              <div className="flex flex-wrap items-baseline gap-x-2">
+                <span className="font-mono text-sm font-semibold">{dayShort(event.date)}</span>
+                <span className="min-w-0 flex-1 break-words text-slate-700">{event.reason}</span>
+              </div>
+              <p data-since-event-line={event.date} className="mt-0.5 text-slate-600">
+                {numbers.length ? numbers.filter(Boolean).join(", ") : "the document carries no record of this evening"}
+              </p>
+            </li>
+          );
+        })}
+      </ul>
+    </Card>
+  );
+}
+
+/** The legs that went between two dates, one row per evening, cost in bp as published. */
+function LegsSince({ snapshot, start }: { snapshot: Snapshot; start: string }) {
+  const rows = legsBetween(snapshot, start);
+  return (
+    <Card
+      title={`every leg between ${dayShort(start)} and now`}
+      howToRead="the legs each evening meant to send and how many the broker took, with that evening's own realized cost in bp of its own NAV. The cost is not added up across rows: two evenings measured theirs against different NAVs, so a total in bp would be a sum of different denominators. A dash means the store carried no fills for that evening, so no cost was measured and none is invented."
+    >
+      <ul data-since-legs={rows.length} className="flex flex-col gap-1 text-xs">
+        {rows.map((row) => (
+          <li
+            key={row.date + row.kind}
+            data-since-leg={row.date}
+            className="grid grid-cols-[3.5rem_1fr_auto] items-baseline gap-x-2 border-b border-slate-100 pb-1 last:border-0"
+          >
+            <span className="font-mono text-slate-900">{dayShort(row.date)}</span>
+            <span className="min-w-0 break-words text-slate-700">
+              {row.reason}
+              <span className="text-slate-500">
+                {" "}
+                {row.legs ?? "-"} legs{row.sent === null ? "" : `, ${row.sent} sent`}
+              </span>
+            </span>
+            <span className="text-right font-mono tabular-nums text-slate-600">
+              {dollars(row.usd)}
+              <span className="ml-2 text-slate-500">
+                {row.costBps === null ? "cost not published" : bps(row.costBps)}
+              </span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  );
+}
+
+function SinceRange({
+  snapshot,
+  start,
+  reason,
+  startDoc,
+}: {
+  snapshot: Snapshot;
+  start: string;
+  reason: string | null;
+  startDoc: Snapshot | null;
+}) {
+  const monthly = snapshot.monthly;
+  const moves = holdingsSince(startDoc, snapshot);
+  return (
+    <div data-since="snapshots" data-since-start={start} className="flex min-w-0 flex-col gap-3">
+      <SinceHeading
+        start={start}
+        reason={reason}
+        method={METHOD_SNAPSHOTS}
+        note={`the account the ${dayShort(start)} close published, read against the account now`}
+      />
+      {moves ? (
+        <HoldingsSince moves={moves} start={start} />
+      ) : (
+        <p data-since-holdings="absent" className="rounded border border-slate-200 bg-white p-3 text-sm text-slate-600">
+          the {dayShort(start)} archive carries no account read, so the two books cannot be
+          compared. The events and the legs below are still the document&apos;s own.
+        </p>
+      )}
+      {monthly ? <EventsSince snapshot={snapshot} monthly={monthly} start={start} /> : null}
+      <LegsSince snapshot={snapshot} start={start} />
+    </div>
+  );
+}
+
+/**
+ * The page's rubric for the last two tabs: one question from the chosen close, or the
+ * anchored block the page has always drawn when that close is the last rebalance.
+ */
+export function SinceSection({
+  snapshot,
+  start = null,
+  reason = null,
+  startDoc = null,
+}: {
+  snapshot: Snapshot;
+  start?: string | null;
+  reason?: string | null;
+  startDoc?: Snapshot | null;
+}) {
+  const monthly = snapshot.monthly;
+  const anchor = defaultStart(snapshot);
+  const chosen = start ?? anchor;
+  // The default is the last rebalance, and there the document already carries the
+  // answer: the anchored block is read as it always has been, so every number on the
+  // tab is the number the page showed before this picker existed.
+  if (!chosen || chosen === anchor) {
+    return (
+      <div data-since="record" data-since-start={chosen ?? ""} className="flex min-w-0 flex-col gap-3">
+        <SinceHeading
+          start={chosen}
+          reason={reason}
+          method={METHOD_RECORD}
+          note="the anchored panels below are the document's own, read exactly as the page has always read them"
+        />
+        <MonthlyPanels monthly={monthly} />
+      </div>
+    );
+  }
+  return <SinceRange snapshot={snapshot} start={chosen} reason={reason} startDoc={startDoc} />;
+}
+

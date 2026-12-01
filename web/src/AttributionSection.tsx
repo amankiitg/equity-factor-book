@@ -1737,11 +1737,16 @@ function PeriodView({
   chart,
   snapshot,
   live = false,
+  since = null,
+  sinceReason = null,
 }: {
   period: AttributionPeriod;
   chart: "daily" | "monthly";
   snapshot?: Snapshot;
   live?: boolean;
+  /** The close a second reading starts from, and why that close is on the list. */
+  since?: string | null;
+  sinceReason?: string | null;
 }) {
   const cumulative = period.cumulative;
   const nav =
@@ -1770,6 +1775,24 @@ function PeriodView({
   const points = runningTotals(rows);
   const from = dateOnly(period.first_day);
   const to = dateOnly(period.last_day);
+  // The same rows from the chosen close: the four terms summed there, and a chart
+  // re-based to zero at it. Read from the same daily rows as everything above, so the
+  // two readings of one series cannot disagree about a day.
+  const sinceRows =
+    since && live
+      ? carried.filter((day) => (dateOnly(day.trade_date) ?? "") >= since)
+      : [];
+  const sinceSum = (pick: (day: AttributionDay) => number | null | undefined): number =>
+    sinceRows.reduce((total, day) => total + (pick(day) ?? 0), 0) * 1e4;
+  const sincePoints = runningTotals(
+    sinceRows.map((day) => ({
+      label: dateOnly(day.trade_date) ?? "",
+      total: day.pnl_total,
+      factor: day.pnl_factor,
+      idio: day.pnl_idio,
+      cost: day.pnl_cost,
+    })),
+  );
 
   return (
     <>
@@ -1823,6 +1846,45 @@ function PeriodView({
           </div>
         ))}
       </dl>
+      {since && live ? (
+        <div data-since-attribution={since} className="mt-3 rounded border border-slate-100 bg-slate-50 px-2 py-1.5">
+          <h4 className="text-xs font-semibold text-slate-700">
+            from {dateOnly(since)} to now
+            {sinceReason ? <span className="font-normal text-slate-500">: {sinceReason}</span> : null}
+          </h4>
+          <dl className="mt-1 grid grid-cols-2 gap-2 text-sm sm:grid-cols-3 lg:grid-cols-5">
+            {[
+              { hook: "total", label: "total", value: sinceSum((day) => day.pnl_total) },
+              { hook: "factor", label: "factor", value: sinceSum((day) => day.pnl_factor) },
+              { hook: "idio", label: "stock-specific", value: sinceSum((day) => day.pnl_idio) },
+              { hook: "cost", label: "cost", value: sinceSum((day) => day.pnl_cost) },
+              { hook: "unexplained", label: "unexplained", value: sinceSum((day) => day.pnl_unexplained) },
+            ].map((card) => (
+              <div key={card.hook} data-since-card={card.hook}>
+                <dt className="break-words text-xs uppercase tracking-wide text-slate-500">
+                  {card.label}
+                </dt>
+                <dd className={`font-mono tabular-nums ${pnlClass(card.value / 1e4)}`}>
+                  {bps(card.value / 1e4)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <p className="mt-0.5 text-[0.7rem] text-slate-500">
+            {sinceRows.length} session{sinceRows.length === 1 ? "" : "s"} from {dateOnly(since)} to{" "}
+            {sinceRows.length ? dateOnly(sinceRows[sinceRows.length - 1].trade_date) : "now"}. The
+            four terms add to the total exactly: the last one is the rows&apos; own residual.
+          </p>
+          {sincePoints.length ? (
+            <div className="mt-1 min-w-0">
+              <CumulativeChart
+                points={sincePoints}
+                rebalances={(snapshot?.monthly?.rebalance_dates ?? []).filter((date) => date >= since)}
+              />
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       <p className="mt-1 text-xs text-slate-500">
         worst single day's identity residual: {bps(cumulative.max_identity_residual)}, over{" "}
         {count(cumulative.n_computed_specific)} name-day(s) whose residual was computed rather than
@@ -1874,13 +1936,15 @@ function PeriodView({
 export function AttributionSection({
   attribution,
   snapshot,
-  asOf = null,
+  start = null,
+  startReason = null,
 }: {
   attribution?: Attribution | null;
   /** The document the fills come from, so a day's cost can be called measured. */
   snapshot?: Snapshot;
-  /** The evening being viewed, so the tab can state what the book did since it. */
-  asOf?: string | null;
+  /** The close the second reading starts from, or null when the document has none. */
+  start?: string | null;
+  startReason?: string | null;
 }) {
   // The view is a decision about which object to read, so it is the one piece of
   // state here; it defaults to the live book, which is the only one that is the book.
@@ -1961,7 +2025,14 @@ export function AttributionSection({
           {live?.note || attribution.note || "no live day is attributed yet"}
         </p>
       ) : live ? (
-        <PeriodView period={live} chart="daily" snapshot={snapshot} live />
+        <PeriodView
+          period={live}
+          chart="daily"
+          snapshot={snapshot}
+          live
+          since={start}
+          sinceReason={startReason}
+        />
       ) : null}
     </section>
   );
