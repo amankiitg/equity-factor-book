@@ -1873,7 +1873,9 @@ function PeriodView({
           <p className="mt-0.5 text-[0.7rem] text-slate-500">
             {sinceRows.length} session{sinceRows.length === 1 ? "" : "s"} from {dateOnly(since)} to{" "}
             {sinceRows.length ? dateOnly(sinceRows[sinceRows.length - 1].trade_date) : "now"}. The
-            four terms add to the total exactly: the last one is the rows&apos; own residual.
+            four terms add to the total before rounding: each is printed to one decimal of a
+            basis point, so the four can add up to 0.1 bp away from the total and the last one
+            is the rows&apos; own residual rather than a figure made to fit.
           </p>
           {sincePoints.length ? (
             <div className="mt-1 min-w-0">
