@@ -1488,8 +1488,10 @@ export function Overview({
               <>
                 The same daily attribution rows, added up from the chosen close rather
                 than from the first live session. {startReason ? `The start is ${dayShort(start)}: ${startReason}. ` : ""}
-                The four terms below add to the total exactly, because the fourth is the
-                rows&apos; own unexplained residual rather than anything derived here.
+                The four terms below add to the total before rounding, because the fourth is
+                the rows&apos; own unexplained residual rather than anything derived here: each is
+                printed to one decimal of a basis point, so the column can land up to 0.1 bp
+                from the total.
                 Example: over those {since?.days ?? 0} session(s) the book made{" "}
                 {sinceBp(since?.total)}.
               </>
