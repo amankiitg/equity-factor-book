@@ -15,7 +15,7 @@
 // page's in-document search working across tabs and keeps a tab switch cheap,
 // while the accessibility tree still exposes only the selected one.
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Alerts, ReconciliationPanel } from "./Alerts";
 import { AttributionSection } from "./AttributionSection";
@@ -28,10 +28,9 @@ import { ExposuresSection } from "./ExposuresSection";
 import { Movers, RiskConcentration } from "./FutureSections";
 import { HedgePanel } from "./HedgePanel";
 import { ConstructionTelemetry, MetricsRow } from "./MetricsRow";
-import { MonthlyPanels } from "./Monthly";
+import { MonthlyPanels, SinceSection } from "./Monthly";
 import { Overview } from "./Overview";
-import { loadSnapshot, viewEvents, type ViewEvent } from "./asof";
-import { SinceLine } from "./SinceLine";
+import { defaultStart, loadSnapshot, viewEvents, type ViewEvent } from "./since";
 import { Glossary, Panel } from "./Panel";
 import { SectorSection } from "./SectorSection";
 import { StatusStrip } from "./StatusStrip";
@@ -53,6 +52,9 @@ const TABS: Array<{ key: View; label: string }> = [
   { key: "rebalance", label: "Since the rebalance" },
   { key: "operations", label: "Operations" },
 ];
+
+/** The tab's own name: "Since 11-04", or the plain one before a start is known. */
+const sinceLabel = (start: string | null): string => (start ? "Since " + start.slice(5) : "Since the rebalance");
 
 /**
  * The one line a reader needs before trusting anything on Positions: which close the
@@ -80,27 +82,80 @@ function FreshnessLine({ snapshot }: { snapshot: Snapshot }) {
   );
 }
 
+/**
+ * Which close the two "since" readings start from, in the top bar.
+ *
+ * The list is the document's own: every rebalance close it carries and every evening
+ * the drift guard fired, newest first, each with the reason it is on the list. The
+ * default is the last rebalance, which is the question the page answered before the
+ * picker existed.
+ */
+function StartPicker({
+  start,
+  events,
+  onSelect,
+}: {
+  start: string | null;
+  events: ViewEvent[];
+  onSelect: (date: string) => void;
+}) {
+  if (!events.length) return null;
+  return (
+    <label className="efb-asof" data-start-picker="true">
+      <span>start</span>
+      <select
+        value={start ?? events[events.length - 1].date}
+        onChange={(event) => onSelect(event.target.value)}
+      >
+        {events.map((row) => (
+          <option key={row.date} value={row.date}>
+            {row.label}
+          </option>
+        ))}
+      </select>
+    </label>
+  );
+}
+
+/** The line the two tabs that stay on the latest close carry, so the page says so. */
+function NowLine({ where }: { where: string }) {
+  return (
+    <p data-now={where} className="text-xs text-slate-600">
+      these figures are the latest close, not the start date: {where} always reads the
+      current book.
+    </p>
+  );
+}
+
 export function SnapshotView({
   snapshot,
   now,
-  asOf = null,
+  start = null,
+  startDoc = null,
+  startError = null,
   events = [],
   onSelect,
-  onLatest,
 }: {
   snapshot: Snapshot;
   now: Date;
-  /** The evening being viewed, or null on the latest document. */
-  asOf?: string | null;
+  /** The close the "since" readings start from, or null on a document with none. */
+  start?: string | null;
+  /** That evening's archived document, once it is loaded. */
+  startDoc?: Snapshot | null;
+  startError?: string | null;
   events?: ViewEvent[];
   onSelect?: (date: string) => void;
-  onLatest?: () => void;
 }) {
   const state = runState(snapshot, now);
   const facts = bookFacts(snapshot);
   const exceptions = classify(snapshot);
   const reconciled = reconciliation(snapshot, exceptions);
   const [view, setView] = useState<View>("overview");
+  // What the chosen close was: a rebalance, or the guard firing that repaired the book.
+  // The tab's heading names it, so a reader knows which question the numbers answer.
+  const startEvent: { date: string; reason: string | null } | null = start
+    ? (events.find((row) => row.date === start) ?? { date: start, reason: null })
+    : null;
 
   return (
     <main className="efb-page flex flex-col gap-4 pb-10">
@@ -114,26 +169,7 @@ export function SnapshotView({
             <small>market-neutral equity &middot; monthly rebuild &middot; paper account</small>
           </div>
         </div>
-        {events.length > 0 && onSelect ? (
-          <label className="efb-asof" data-asof-picker="true">
-            <span>view as of</span>
-            <select
-              value={asOf ?? "latest"}
-              onChange={(event) => {
-                const value = event.target.value;
-                if (value === "latest") onLatest?.();
-                else onSelect(value);
-              }}
-            >
-              <option value="latest">latest</option>
-              {events.map((row) => (
-                <option key={row.date} value={row.date}>
-                  {row.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        ) : null}
+        {onSelect ? <StartPicker start={start} events={events} onSelect={onSelect} /> : null}
         <div className="efb-tabs" role="tablist" aria-label="view">
           {TABS.map((tab, index) => (
             <button
@@ -150,20 +186,15 @@ export function SnapshotView({
               onClick={() => setView(tab.key)}
               className="efb-tab"
             >
-              {tab.label}
+              {tab.key === "rebalance" ? sinceLabel(start) : tab.label}
             </button>
           ))}
         </div>
       </header>
-      {asOf ? (
-        <div className="efb-asof-banner" data-asof-banner={asOf}>
-          <span>
-            viewing <strong>{asOf}</strong>, not latest
-          </span>
-          <button type="button" onClick={() => onLatest?.()} data-asof-latest="true">
-            back to latest
-          </button>
-        </div>
+      {startError ? (
+        <p className="efb-asof-banner" data-start-error="true">
+          {startError}
+        </p>
       ) : null}
       <StatusStrip
         snapshot={snapshot}
@@ -181,7 +212,8 @@ export function SnapshotView({
           reconciled={reconciled}
           exceptions={exceptions}
           now={now}
-          asOf={asOf}
+          start={start}
+          startReason={startEvent?.reason ?? null}
         />
       </div>
 
@@ -200,8 +232,12 @@ export function SnapshotView({
             day for its close. The book monitor is unaffected.
           </p>
         )}
-        {asOf ? <SinceLine snapshot={snapshot} asOf={asOf} /> : null}
-        <AttributionSection attribution={snapshot.attribution} snapshot={snapshot} asOf={asOf} />
+        <AttributionSection
+          attribution={snapshot.attribution}
+          snapshot={snapshot}
+          start={start}
+          startReason={startEvent?.reason ?? null}
+        />
         <div data-columns="attribution" className="grid gap-3 lg:grid-cols-2">
           <div className="flex flex-col gap-3">
             <RiskConcentration snapshot={snapshot} />
@@ -214,7 +250,12 @@ export function SnapshotView({
 
       <div role="tabpanel" id="panel-rebalance" hidden={view !== "rebalance"}>
         {snapshot.monthly ? (
-          <MonthlyPanels monthly={snapshot.monthly} />
+          <SinceSection
+            snapshot={snapshot}
+            start={start}
+            reason={startEvent?.reason ?? null}
+            startDoc={startDoc}
+          />
         ) : (
           <p
             data-rebalance-absent="true"
@@ -235,6 +276,7 @@ export function SnapshotView({
 
       <div role="tabpanel" id="panel-operations" hidden={view !== "operations"}>
         <div className="flex flex-col gap-2">
+          <NowLine where="Operations" />
           {/* The reconciliation is open on load: it is the tab's first question, and a
               reader who has to open a disclosure to find the answer reads the tab as
               having none. The run's own verdict, the exits and the missed fills stay
@@ -266,6 +308,7 @@ export function SnapshotView({
 
       <div role="tabpanel" id="panel-book" hidden={view !== "book"}>
         <div className="flex flex-col gap-3">
+          <NowLine where="Positions" />
           <FreshnessLine snapshot={snapshot} />
           <MetricsRow snapshot={snapshot} facts={facts} />
           <div data-columns="true" className="grid gap-3 lg:grid-cols-2">
@@ -298,11 +341,16 @@ type Load =
 
 export function App({ now = () => new Date() }: { now?: () => Date }) {
   const [load, setLoad] = useState<Load>({ kind: "loading" });
-  // The latest document is kept apart from the one on screen: "latest" is always the
-  // first read, and choosing an evening swaps in its archive without losing it.
+  // The latest document is the page. A start date never swaps it out: choosing an
+  // earlier close only loads that evening's archive, and only when the tab that
+  // compares two books needs it.
   const [latest, setLatest] = useState<Snapshot | null>(null);
-  const [asOf, setAsOf] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [start, setStart] = useState<string | null>(null);
+  const [archive, setArchive] = useState<{ date: string; snapshot: Snapshot } | null>(null);
+  const [startError, setStartError] = useState<string | null>(null);
+  // One read at a time: a slow archive that lands after a faster one must not
+  // overwrite it, so each request carries its own number.
+  const asked = useRef(0);
 
   useEffect(() => {
     let live = true;
@@ -352,36 +400,39 @@ export function App({ now = () => new Date() }: { now?: () => Date }) {
     );
   }
   const events = viewEvents(latest ?? load.snapshot);
+  const fallback = defaultStart(latest ?? load.snapshot);
+  const chosen = start ?? fallback;
+  const startDoc = archive && archive.date === chosen ? archive.snapshot : null;
   const choose = (date: string): void => {
-    setError(null);
+    setStart(date);
+    setStartError(null);
+    // The default start needs no archive: its numbers are the document's own.
+    if (date === fallback) {
+      setArchive(null);
+      return;
+    }
+    if (archive?.date === date) return;
+    const id = (asked.current += 1);
     loadSnapshot(date)
       .then((snapshot) => {
-        setAsOf(date);
-        setLoad({ kind: "loaded", snapshot });
+        if (asked.current === id) setArchive({ date, snapshot });
       })
-      .catch((caught: unknown) => setError(String(caught)));
-  };
-  const back = (): void => {
-    setError(null);
-    setAsOf(null);
-    if (latest) setLoad({ kind: "loaded", snapshot: latest });
+      .catch((caught: unknown) => {
+        if (asked.current !== id) return;
+        setArchive(null);
+        setStartError(String(caught));
+      });
   };
   return (
-    <>
-      {error ? (
-        <p className="p-3 text-sm text-red-700" data-asof-error="true">
-          {error}
-        </p>
-      ) : null}
-      <SnapshotView
-        snapshot={load.snapshot}
-        now={now()}
-        asOf={asOf}
-        events={events}
-        onSelect={choose}
-        onLatest={back}
-      />
-    </>
+    <SnapshotView
+      snapshot={load.snapshot}
+      now={now()}
+      start={chosen}
+      startDoc={startDoc}
+      startError={startError}
+      events={events}
+      onSelect={choose}
+    />
   );
 }
 
