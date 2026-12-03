@@ -623,6 +623,22 @@ def compare(
     adjusted = dict(believed)
     for merger in mergers or []:
         target, acquirer = merger.target, merger.acquirer
+        if merger.cash_only and target in missing_at_broker:
+            # Bought for cash: the target is simply gone from the account, with no
+            # acquirer to grow and no ratio to check. The consideration is what the
+            # holder is paid, or, on a short, what the account pays to cover.
+            moved = float(believed.get(target, 0.0))
+            missing_at_broker.remove(target)
+            verb = (
+                "the short is covered at the deal price and the cash leaves the account"
+                if moved < 0
+                else "the holder is paid the consideration in cash"
+            )
+            notes.append(
+                f"{target} ({merger.completion_date.date()}): bought for cash at "
+                f"${merger.cash_per_share:g} a share with no order behind it, {verb}"
+            )
+            continue
         if target in missing_at_broker and acquirer in broker and acquirer in adjusted:
             moved = adjusted[target]
             adjusted[acquirer] = adjusted[acquirer] + moved
