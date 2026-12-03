@@ -440,8 +440,24 @@ class Merger:
         return self.unusable_reason is None
 
     @property
+    def cash_only(self) -> bool:
+        """A target bought entirely for cash: no acquirer line to price against.
+
+        The 2026-12-02 AES and TECH closings are this shape. There is no acquirer
+        symbol and no share ratio, so the completion session return is the cash
+        consideration over the target own prior close and nothing else.
+        """
+        return (
+            self.unusable_reason is None
+            and self.acquirer_per_target == 0.0
+            and self.cash_per_share > 0
+        )
+
+    @property
     def ratio_label(self) -> str:
         """`0.14625 acquirer shares + $3.5 cash` style, for a message."""
+        if self.cash_only:
+            return f"${self.cash_per_share:g} cash per share"
         if self.acquirer_per_target is None:
             return "no ratio"
         return (
@@ -457,6 +473,8 @@ class Merger:
                 f"merger: {self.target} -> {self.acquirer or '?'} not applied: "
                 f"{self.unusable_reason}"
             )
+        if self.cash_only:
+            return f"merger: {self.target} bought for cash, {self.ratio_label} applied"
         return f"merger: {self.target} -> {self.acquirer} {self.ratio_label} applied"
 
 
@@ -939,6 +957,40 @@ def _cash(value: Any) -> float:
     return number if math.isfinite(number) and number >= 0 else 0.0
 
 
+def cash_merger_return(target_previous_close: float, cash_per_share: float) -> float:
+    """The target's total return when the consideration is cash alone.
+
+    cash_per_share / target_previous_close - 1: the holder receives that many dollars
+    for each share instead of stock, so there is no acquirer close to read and no
+    ratio to multiply. A cash-and-stock deal is priced by merger_return; this is the
+    shape that has no acquirer at all, AES and TECH on 2026-12-02.
+    """
+    if not math.isfinite(target_previous_close) or target_previous_close <= 0:
+        raise ValueError("the target's previous close is not a usable price")
+    if not math.isfinite(cash_per_share) or cash_per_share <= 0:
+        raise ValueError("the cash per share must be positive")
+    return float(cash_per_share) / float(target_previous_close) - 1.0
+
+
+def cash_consideration(shares: float, cash_per_share: float, side: str) -> float:
+    """The cash one position receives on a cash-only conversion, signed by side.
+
+    A long is paid: positive. A short is covered at the deal price, so the cash
+    leaves the account: negative, and it is a debit of the same magnitude rather
+    than a credit. The sign is the position's, so the caller never has to remember
+    which way round it is.
+    """
+    if not math.isfinite(shares) or not math.isfinite(cash_per_share):
+        raise ValueError("shares and cash per share must be finite")
+    if cash_per_share <= 0:
+        raise ValueError("the cash per share must be positive")
+    magnitude = abs(float(shares)) * float(cash_per_share)
+    side_word = str(side or "").strip().lower()
+    if side_word not in ("long", "short"):
+        raise ValueError("the side must be long or short")
+    return magnitude if side_word == "long" else -magnitude
+
+
 def _apply_merger(
     frame: pd.DataFrame, prices_frame: pd.DataFrame, merger: Merger
 ) -> MergerOutcome | None:
@@ -961,6 +1013,19 @@ def _apply_merger(
         _set_return(frame, session, target, float("nan"))
         return MergerOutcome(merger, session, raw_value, None, None)
     previous = _close_before(prices_frame, target, session)
+    if merger.cash_only:
+        # No acquirer line to read: the consideration is cash and the prior close.
+        if previous is None:
+            _set_return(frame, session, target, float("nan"))
+            return MergerOutcome(merger, session, raw_value, None, None)
+        value = cash_merger_return(previous, float(merger.cash_per_share))
+        _set_return(frame, session, target, value)
+        nulled = 0
+        for date, ticker in frame.index:
+            if ticker == target and pd.Timestamp(date) > session:
+                _set_return(frame, date, ticker, float("nan"))
+                nulled += 1
+        return MergerOutcome(merger, session, raw_value, value, None, nulled)
     acquirer = _close_on(prices_frame, merger.acquirer, session)
     if previous is None or acquirer is None:
         _set_return(frame, session, target, float("nan"))
@@ -1004,7 +1069,9 @@ def merger_flags(
                 "ticker": event.merger.target,
                 "return": event.raw_return,
                 "adjusted_return": event.adjusted_return,
-                "new_ticker": event.merger.acquirer,
+                "new_ticker": (
+                    None if event.merger.cash_only else event.merger.acquirer
+                ),
                 "new_close": event.acquirer_close,
                 "explained_by": "merger",
                 "flag": label,
@@ -1036,7 +1103,9 @@ def merger_rows(
                 "source": event.merger.source,
                 "cross_check_ratio": None,
                 "explained_by": "merger",
-                "new_ticker": event.merger.acquirer,
+                "new_ticker": (
+                    None if event.merger.cash_only else event.merger.acquirer
+                ),
                 "source_rate": 1.0,
                 "new_rate": float(ratio),
                 "cash_per_share": float(event.merger.cash_per_share),
@@ -1065,6 +1134,28 @@ def mergers_from_rows(rows: pd.DataFrame) -> list[Merger]:
             continue
         acquirer = str(row.get("new_ticker") or "").strip()
         factor = row.get("factor")
+        cash_leg = _cash(row.get("cash_per_share"))
+        no_ratio = (
+            factor is None
+            or pd.isna(factor)
+            or not math.isfinite(float(factor))
+            or float(factor) <= 0
+        )
+        if not acquirer and cash_leg > 0 and no_ratio:
+            # Bought for cash: no acquirer symbol and no share ratio, which is a
+            # shape the rule prices from the cash leg and the prior close alone.
+            out.append(
+                Merger(
+                    target=target,
+                    acquirer="",
+                    completion_date=_normalized(when),
+                    acquirer_per_target=0.0,
+                    cash_per_share=cash_leg,
+                    source=str(row.get("source") or MERGER_SOURCE),
+                    unusable_reason=None,
+                )
+            )
+            continue
         usable = (
             factor is not None
             and not pd.isna(factor)

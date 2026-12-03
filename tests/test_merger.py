@@ -196,3 +196,210 @@ def test_a_merger_whose_conversion_differs_from_the_stale_mark_still_explains() 
     assert result["missing_at_broker"] == [], "the disappearance is explained"
     assert "KMB" in result["drift"], "the residual is reported, not hidden"
     assert len(result["merger_notes"]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Bought for cash: no acquirer symbol, no ratio, one completion-session return.
+# The 2026-12-02 AES and TECH closings are this shape, and both are shorts in the
+# book, so the debit is tested beside the credit.
+
+AES, TECH, CONTROL = "AES", "TECH", "MU"
+CASH_DAY = pd.Timestamp("2026-12-02")
+AFTER = pd.Timestamp("2026-12-03")
+AES_PREV = 14.87
+TECH_PREV = 72.31
+AES_CASH = 15.00
+TECH_CASH = 73.00
+
+
+def _cash_record(**overrides: object) -> pd.DataFrame:
+    row: dict[str, object] = {
+        "trade_date": "2026-12-02",
+        "ticker": AES,
+        "effective_date": "2026-12-02",
+        "factor": 0.0,
+        "source": "8-K",
+        "cross_check_ratio": None,
+        "explained_by": "merger",
+        "new_ticker": None,
+        "source_rate": 1.0,
+        "new_rate": 0.0,
+        "cash_per_share": AES_CASH,
+    }
+    row.update(overrides)
+    return pd.DataFrame([row])
+
+
+def test_a_cash_only_row_reads_as_a_cash_merger() -> None:
+    records = ca.mergers_from_rows(_cash_record())
+    assert len(records) == 1
+    assert records[0].cash_only
+    assert records[0].applicable
+    assert records[0].acquirer_per_target == 0.0
+    assert records[0].cash_per_share == AES_CASH
+    assert records[0].acquirer == ""
+
+
+def test_a_row_with_no_acquirer_and_no_cash_is_still_unusable() -> None:
+    records = ca.mergers_from_rows(_cash_record(cash_per_share=0.0))
+    assert not records[0].applicable
+    assert records[0].unusable_reason == "no acquirer symbol"
+
+
+def test_cash_merger_return_is_the_consideration_over_the_prior_close() -> None:
+    value = ca.cash_merger_return(AES_PREV, AES_CASH)
+    assert value == pytest.approx(AES_CASH / AES_PREV - 1.0, abs=1e-12)
+    with pytest.raises(ValueError, match="cash per share"):
+        ca.cash_merger_return(AES_PREV, 0.0)
+    with pytest.raises(ValueError, match="previous close"):
+        ca.cash_merger_return(0.0, AES_CASH)
+
+
+def test_the_short_receives_a_debit_and_the_long_a_credit() -> None:
+    shares = 800.0
+    credit = ca.cash_consideration(shares, AES_CASH, "long")
+    debit = ca.cash_consideration(shares, AES_CASH, "short")
+    assert credit == pytest.approx(shares * AES_CASH)
+    assert debit == pytest.approx(-shares * AES_CASH), (
+        "a short is covered, it is not paid"
+    )
+    # the same fact through the return: a short loses the rise to the deal price
+    r = ca.cash_merger_return(AES_PREV, AES_CASH)
+    assert -shares * AES_PREV * r == pytest.approx(-(shares * (AES_CASH - AES_PREV)))
+    with pytest.raises(ValueError, match="side"):
+        ca.cash_consideration(shares, AES_CASH, "net")
+
+
+def _cash_frames() -> tuple[pd.DataFrame, pd.DataFrame]:
+    index = pd.MultiIndex.from_tuples(
+        [
+            (BEFORE, AES),
+            (CASH_DAY, AES),
+            (AFTER, AES),
+            (BEFORE, TECH),
+            (CASH_DAY, TECH),
+            (AFTER, TECH),
+            (BEFORE, CONTROL),
+            (CASH_DAY, CONTROL),
+            (AFTER, CONTROL),
+        ],
+        names=["date", "ticker"],
+    )
+    closes = [
+        13.9,
+        float("nan"),
+        float("nan"),
+        70.1,
+        float("nan"),
+        float("nan"),
+        500.0,
+        505.0,
+        501.0,
+    ]
+    returns = [
+        0.001,
+        float("nan"),
+        float("nan"),
+        -0.002,
+        float("nan"),
+        float("nan"),
+        0.01,
+        0.0099,
+        -0.0079,
+    ]
+    prices = pd.DataFrame(
+        {"close": closes, "adj_close": closes, "split_factor": [1.0] * 9}, index=index
+    )
+    frame = pd.DataFrame({"r": returns}, index=index)
+    frame["g"] = np.log1p(frame["r"])
+    return frame, prices
+
+
+def _cash_mergers() -> list[ca.Merger]:
+    rows = pd.concat(
+        [
+            _cash_record(),
+            _cash_record(ticker=TECH, cash_per_share=TECH_CASH),
+        ]
+    )
+    return ca.mergers_from_rows(rows)
+
+
+def test_a_cash_merger_writes_the_deal_price_return_and_nulls_the_rest() -> None:
+    frame, prices = _cash_frames()
+    outcomes = ca.apply_recorded_mergers(frame, prices, _cash_mergers())
+
+    assert len(outcomes) == 2
+    by_target = {outcome.merger.target: outcome for outcome in outcomes}
+    assert by_target[AES].adjusted_return == pytest.approx(
+        AES_CASH / 13.9 - 1.0, abs=1e-12
+    )
+    assert by_target[TECH].adjusted_return == pytest.approx(
+        TECH_CASH / 70.1 - 1.0, abs=1e-12
+    )
+    assert by_target[AES].acquirer_close is None
+    assert by_target[AES].nulled_after == 1
+    assert float(frame.loc[(CASH_DAY, AES), "r"]) == pytest.approx(
+        AES_CASH / 13.9 - 1.0
+    )
+    assert pd.isna(frame.loc[(AFTER, AES), "r"])
+    assert pd.isna(frame.loc[(AFTER, TECH), "r"])
+
+
+def test_only_the_two_targets_move_and_every_other_number_is_identical() -> None:
+    frame, prices = _cash_frames()
+    before = frame.copy()
+    ca.apply_recorded_mergers(frame, prices, _cash_mergers())
+
+    changed = [
+        key
+        for key in frame.index
+        if not (pd.isna(frame.loc[key, "r"]) and pd.isna(before.loc[key, "r"]))
+        and frame.loc[key, "r"] != before.loc[key, "r"]
+    ]
+    assert sorted({key[1] for key in changed}) == [AES, TECH], (
+        "the rule writes two names"
+    )
+    control = [key for key in frame.index if key[1] == CONTROL]
+    assert len(control) == 3
+    for key in control:
+        assert frame.loc[key, "r"] == before.loc[key, "r"]
+        assert frame.loc[key, "g"] == before.loc[key, "g"]
+
+
+def test_the_comparison_explains_a_cash_only_conversion_with_no_acquirer() -> None:
+    from live import positions
+
+    merger = ca.Merger(AES, "", CASH_DAY, 0.0, AES_CASH)
+    believed = {AES: -12347.84, CONTROL: 20000.0}
+    broker = {CONTROL: 20000.0}
+    result = positions.compare(broker, believed, mergers=[merger])
+
+    assert result["matches"] is True
+    assert result["missing_at_broker"] == [], "the disappearance is explained"
+    assert len(result["merger_notes"]) == 1
+    assert "AES" in result["merger_notes"][0]
+    assert "covered at the deal price" in result["merger_notes"][0], (
+        "a short is covered"
+    )
+
+
+def test_the_comparison_says_a_long_is_paid() -> None:
+    from live import positions
+
+    merger = ca.Merger(AES, "", CASH_DAY, 0.0, AES_CASH)
+    result = positions.compare({}, {AES: 12000.0}, mergers=[merger])
+    assert result["missing_at_broker"] == []
+    assert "paid the consideration in cash" in result["merger_notes"][0]
+
+
+def test_a_cash_only_row_round_trips_through_the_writer() -> None:
+    merger = ca.Merger(AES, "", CASH_DAY, 0.0, AES_CASH)
+    outcome = ca.MergerOutcome(merger, CASH_DAY, None, 0.0087, None)
+    rows = ca.merger_rows([outcome], CASH_DAY)
+    assert rows[0]["factor"] == 0.0
+    assert rows[0]["new_ticker"] is None
+    assert rows[0]["cash_per_share"] == AES_CASH
+    back = ca.mergers_from_rows(pd.DataFrame(rows))
+    assert back[0].cash_only
+    assert back[0].cash_per_share == AES_CASH
