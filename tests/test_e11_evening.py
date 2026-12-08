@@ -1073,7 +1073,7 @@ def test_the_book_stops_when_more_than_ten_names_have_no_risk_estimate() -> None
         ev.risk_names_or_stop(names, _measured(names, 11))
 
     # a diagonal that answered for nothing is the case the rule exists for
-    with pytest.raises(ValueError, match="499 of 499 names have no specific variance"):
+    with pytest.raises(ValueError, match="499 of 499 names lost the specific variance"):
         ev.risk_names_or_stop(names, np.full(len(names), np.nan))
 
 
@@ -1155,3 +1155,56 @@ def test_build_proposal_sizes_only_the_names_the_risk_model_can_measure(
     assert manifest["kept_gross"] == pytest.approx(1.0)
     assert manifest["quantization"]["long_targets_rounding_to_zero"] == 0
     assert manifest["quantization"]["short_targets_rounding_to_zero"] == 0
+
+
+def test_only_names_that_lost_a_variance_count_toward_the_stop() -> None:
+    """The novelty rule, from the risk side: a short history is not news.
+
+    On 2026-12-07 and 12-08 eleven of 502 names had no specific variance and the
+    evening stopped, with RKT and SN among them, names that had never been in the
+    diagonal. A name that had an estimate on the previous close and lost it is the
+    fact the stop exists for; a new listing is the universe being the universe and
+    stays excluded from the sizing without stopping the night.
+    """
+    names = [f"T{index:03d}" for index in range(502)]
+    unmeasured = names[:11]
+    # none of the eleven was measurable on the previous close: no stop, and every
+    # one of them is still out of the sizing
+    covered, dropped = ev.risk_names_or_stop(
+        names, _measured(names, 11), previous_with_variance=set()
+    )
+    assert len(covered) == 491
+    assert [entry["ticker"] for entry in dropped] == unmeasured
+
+    # the same eleven, of which three had it at the previous close and lost it: still
+    # no stop, because three is not the diagonal going missing
+    covered, _ = ev.risk_names_or_stop(
+        names, _measured(names, 11), previous_with_variance=set(unmeasured[:3])
+    )
+    assert len(covered) == 491
+
+    # and a diagonal that lost all eleven stops the night, naming them
+    with pytest.raises(ValueError, match="11 of 502 names lost the specific variance"):
+        ev.risk_names_or_stop(
+            names, _measured(names, 11), previous_with_variance=set(unmeasured)
+        )
+
+    # a previous close that could not be read counts every drop, the safe direction
+    with pytest.raises(ValueError, match="11 of 502 names lost the specific variance"):
+        ev.risk_names_or_stop(names, _measured(names, 11), previous_with_variance=None)
+
+
+def test_a_held_name_without_a_variance_is_named() -> None:
+    """A position the model can no longer size is named, even when it is not news.
+
+    It does not count toward the stop, because it was already unmeasurable, but the
+    owner has to see that the book holds a name the risk model cannot size.
+    """
+    previous = pd.Series({"T000": 0.01, "T003": -0.02, "KEEP": 0.03})
+    dropped = [
+        {"ticker": "T000", "reason": "no specific variance"},
+        {"ticker": "T001", "reason": "no specific variance"},
+        {"ticker": "T003", "reason": "no specific variance"},
+    ]
+    assert ev._held_names_without_risk(dropped, previous) == ["T000", "T003"]
+    assert ev._held_names_without_risk(dropped, None) == []
