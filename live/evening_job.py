@@ -1415,10 +1415,63 @@ def dropped_for_no_risk(
     return covered, dropped
 
 
+
+def _had_specific_variance_before(
+    as_of: pd.Timestamp, names: list[str], root: Path, sessions: pd.DataFrame
+) -> set[str] | None:
+    """The names the previous close could measure, or None when it cannot be read.
+
+    The novelty rule the exclusion line already uses, applied to the risk diagonal: a
+    name that had a specific variance yesterday and has none tonight is a fact about
+    the artifact; a name that never had one is a new listing or a short history. None
+    means the previous close could not be read, and then every drop counts, because an
+    unreadable record is not evidence that tonight is new.
+    """
+    try:
+        grid = pd.DatetimeIndex(
+            pd.to_datetime(sessions.index.get_level_values("date")).unique()
+        )
+        earlier = grid[grid < as_of].sort_values()
+        if not len(earlier):
+            return None
+        previous = pd.Timestamp(earlier[-1])
+        values, _ = race._specific_for(previous, names, root)
+        return {
+            str(name)
+            for name, value in zip(names, np.asarray(values, dtype=float), strict=True)
+            if math.isfinite(value) and value > 0.0
+        }
+    except Exception as exc:  # noqa: BLE001 - the safe direction is to count them
+        logger.warning(
+            "the previous close's specific variances could not be read (%s), so the "
+            "no-risk stop counts every name it drops tonight",
+            type(exc).__name__,
+        )
+        return None
+
+
+def _held_names_without_risk(
+    dropped: list[dict[str, str]], previous: pd.Series | None
+) -> list[str]:
+    """The dropped names the book actually holds, named so the email can name them.
+
+    A held name with no variance is the case that matters: it is a position the risk
+    model can no longer size, and the owner has to see it by name even though it is
+    not news and does not count toward the stop.
+    """
+    if previous is None:
+        return []
+    held = {str(ticker) for ticker in previous.index}
+    return sorted(
+        str(row["ticker"]) for row in dropped if str(row["ticker"]) in held
+    )
+
+
 def risk_names_or_stop(
     names: list[str],
     variances: np.ndarray,
     max_drops: int = MAX_RISK_DROPS,
+    previous_with_variance: set[str] | None = None,
 ) -> tuple[list[str], list[dict[str, str]]]:
     """The drop for no risk estimate, and the count that makes it a stop instead.
 
@@ -1429,14 +1482,28 @@ def risk_names_or_stop(
     can act on.
     """
     covered, dropped = dropped_for_no_risk(names, variances)
-    if len(dropped) > max_drops:
-        shown = ", ".join(str(entry["ticker"]) for entry in dropped[:10])
-        rest = "" if len(dropped) <= 10 else f" and {len(dropped) - 10} more"
+    # The stop counts the names that HAD a variance on the previous close and lost
+    # it, which is the same novelty rule the exclusion line already uses: a risk
+    # artifact that arrived empty or truncated takes names away from a book that had
+    # them, while a new listing or a name with too little history was never in the
+    # diagonal and is the universe being the universe. Both stay excluded from the
+    # sizing; only the first is news, and only the first can stop the evening.
+    # `previous_with_variance` of None means the previous close could not be read,
+    # and then every drop counts: an unreadable record is not evidence that tonight
+    # is new.
+    counted = (
+        dropped
+        if previous_with_variance is None
+        else [row for row in dropped if str(row["ticker"]) in previous_with_variance]
+    )
+    if len(counted) > max_drops:
+        shown = ", ".join(str(entry["ticker"]) for entry in counted[:10])
+        rest = "" if len(counted) <= 10 else f" and {len(counted) - 10} more"
         raise ValueError(
-            f"{len(dropped)} of {len(names)} names have no specific variance at the "
-            f"proposal close, more than the {max_drops} the evening accepts before "
-            f"it stops: the risk model cannot measure {shown}{rest}, which is the "
-            "diagonal having gone missing rather than a few short histories"
+            f"{len(counted)} of {len(names)} names lost the specific variance they had "
+            f"on the previous close, more than the {max_drops} the evening accepts "
+            f"before it stops: the risk model cannot measure {shown}{rest}, which is "
+            "the diagonal having gone missing rather than a few short histories"
         )
     return covered, dropped
 
@@ -2727,7 +2794,13 @@ def build_proposal(
     # about which names have an estimate. `n_names` below is what is left, so the
     # counts add up as universe = excluded + dropped_no_risk + n_names.
     variances, n_missing_var = race._specific_for(as_of_ts, names, root)
-    names, dropped_no_risk = risk_names_or_stop(names, variances)
+    previous_with_variance = _had_specific_variance_before(
+        as_of_ts, names, root, wide
+    )
+    names, dropped_no_risk = risk_names_or_stop(
+        names, variances, previous_with_variance=previous_with_variance
+    )
+    held_missing_risk = _held_names_without_risk(dropped_no_risk, previous)
 
     pieces = eval_risk._xs_pieces(as_of_ts, names, root)
     if pieces is None:
@@ -3105,7 +3178,14 @@ def build_proposal(
         ),
         (
             exclusions.Exclusion(
-                str(row["ticker"]), "no risk estimate", "risk model", transient=False
+                str(row["ticker"]),
+                (
+                    "no risk estimate, held position"
+                    if str(row["ticker"]) in held_missing_risk
+                    else "no risk estimate"
+                ),
+                "risk model",
+                transient=False,
             )
             for row in dropped_no_risk
         ),
@@ -3250,6 +3330,7 @@ def build_proposal(
         # that is not its own is a risk nobody chose.
         "n_dropped_no_risk": len(dropped_no_risk),
         "dropped_no_risk": dropped_no_risk,
+        "held_missing_risk": held_missing_risk,
         "max_risk_drops": MAX_RISK_DROPS,
         # How many names the risk block had no estimate for at all, before the drop
         # removed them. `_specific_for` has always computed this count and the
