@@ -2212,16 +2212,24 @@ def main() -> int:
                 "the account could not be read, so this is not an establishment "
                 "day and the store's book is what the orders are measured against"
             )
-        # A read-only note, once a night: an announced merger the account is on
-        # either side of. It changes nothing that is sent; it is the sentence that
-        # would have flagged KVUE weeks before its asset went inactive.
+        # One read of the broker's merger announcements, three answers from it. The
+        # mail line is the one that would have flagged KVUE weeks before its asset
+        # went inactive, and it still covers the account's own names only. The other
+        # two are new here, approved 2026-12-04 with the target-only guard: a pending
+        # **target** leaves tonight's book (the acquirer never does - it keeps
+        # trading on its own fundamentals while it pays), and a record whose terms
+        # and effective date have arrived is written as the merger row the rebuild
+        # prices that completion session from, so nobody types the terms in.
         pending_mergers: list[dict[str, Any]] = []
+        pending_targets: dict[str, str] = {}
         try:
             from live import alpaca as alpaca_module  # noqa: PLC0415 - path setup
+            from live import pending_deals  # noqa: PLC0415 - path setup
 
+            client = alpaca_module.connect(dry_run=dry_run)
+            cache: dict[str, Any] = {}
             pending_mergers = alpaca_module.pending_acquisitions(
-                [str(name) for name in held],
-                client=alpaca_module.connect(dry_run=dry_run),
+                [str(name) for name in held], client=client, cache=cache
             )
             if pending_mergers:
                 logger.info(
@@ -2231,9 +2239,61 @@ def main() -> int:
                         for row in pending_mergers
                     ),
                 )
+            universe_names: list[str] = []
+            if not dry_run:
+                try:
+                    universe_frame, _spy = evening_job.load_spy_universe(run_tree)
+                    universe_names = sorted(
+                        {
+                            str(ticker).upper()
+                            for ticker in universe_frame["ticker"].astype(str)
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001 - a note, not the book
+                    logger.warning(
+                        "the universe could not be read for the pending-deal filter "
+                        "(%s), so only the account's names are checked",
+                        type(exc).__name__,
+                    )
+            deals = pending_deals.deals(
+                alpaca_module.merger_announcements(client=client, cache=cache)
+            )
+            pending_targets = pending_deals.filter_targets(
+                deals, universe_names or [str(name) for name in held]
+            )
+            if pending_targets:
+                logger.warning(
+                    "%d pending target(s) leave tonight's book: %s",
+                    len(pending_targets),
+                    ", ".join(
+                        f"{ticker} ({reason})"
+                        for ticker, reason in sorted(pending_targets.items())
+                    ),
+                )
+            tracked = set(universe_names) | {str(name).upper() for name in held}
+            rows_for_store = [
+                row
+                for row in pending_deals.merger_rows(deals, gate["target_close"])
+                if str(row.get("ticker") or "").upper() in tracked
+            ]
+            if rows_for_store and dry_run:
+                logger.info(
+                    "dry run: %d merger row(s) would be written: %s",
+                    len(rows_for_store),
+                    ", ".join(str(row["ticker"]) for row in rows_for_store),
+                )
+            elif rows_for_store:
+                store.upsert(corporate_actions.TABLE, rows_for_store)
+                logger.info(
+                    "merger rows written from the broker's announcements: %s",
+                    ", ".join(
+                        f"{row['ticker']} on {row['effective_date']}"
+                        for row in rows_for_store
+                    ),
+                )
         except Exception as exc:  # noqa: BLE001 - a note, never a step
             logger.warning(
-                "the pending-acquisition note could not be built: %s: %s",
+                "the pending-deal read could not be built: %s: %s",
                 type(exc).__name__,
                 exc,
             )
@@ -2335,6 +2395,7 @@ def main() -> int:
             nav=float(holdings["nav"]),
             nav_source=str(holdings["nav_source"]),
             shortable=shortable_flags(dry_run=dry_run),
+            pending_targets=pending_targets,
             # Tonight's cap may leave names unchecked again; they are recorded on the
             # manifest so the next evening asks them first.
             cross_check_carried=outcome.unchecked,
