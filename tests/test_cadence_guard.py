@@ -648,3 +648,122 @@ def test_a_close_that_filled_completely_carries_nothing() -> None:
     )
     assert carried == {}
     assert unreachable == []
+
+
+# ------------------------ the guard leaves reversal alone (decision 2026-12-09)
+
+
+def _labelled_design(
+    *, reversal: float = 0.0, momentum: float = 0.0
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """An 18-column design in the loop's own order, loading two factors only.
+
+    The columns are named by `fx.ESTIMATED_NAMES`, so the exclusion is exercised
+    against the real mapping rather than a toy matrix: the reversal and momentum
+    directions are orthogonal, which is what lets the correction touch one and leave
+    the other exactly where it was.
+    """
+    from efb.models import fundamental as fx
+
+    names = list(fx.ESTIMATED_NAMES)
+    u = np.array([1.0, 1.0, -1.0, -1.0])
+    v = np.array([1.0, -1.0, 1.0, -1.0])
+    design = np.zeros((4, len(names)))
+    design[:, names.index("market")] = 1.0
+    design[:, names.index("reversal")] = reversal * u
+    design[:, names.index("momentum")] = momentum * v
+    return design, u, v
+
+
+def test_a_factor_the_owner_took_out_has_no_column_in_the_guard() -> None:
+    from efb.models import fundamental as fx
+
+    design, _u, _v = _labelled_design()
+    columns = evening_job.guard_columns(design)
+    names = list(fx.ESTIMATED_NAMES)
+    assert columns is not None
+    assert bool(columns[names.index("reversal")]) is False
+    assert bool(columns[names.index("momentum")]) is True
+    # A matrix the factor names do not describe is not guessed at: the caller holds
+    # the book rather than correcting on a guess.
+    assert evening_job.guard_columns(np.ones((4, 3))) is None
+
+
+def test_a_reversal_breach_does_not_open_the_correction() -> None:
+    """8.8% of reversal and nothing else: the old guard fires, the new one does not."""
+    design, u, _v = _labelled_design(reversal=0.088)
+    # Every name held (the correction is solved over the names the book holds) and a
+    # 4% market tilt so the strip below the threshold is still all four names.
+    weights = 0.25 * u + 0.01 * np.ones(4)
+    specific = np.full(4, 0.02)
+    threshold = 0.05
+    before = evening_job.worst_exposure(weights, design)
+    assert before == pytest.approx(0.088)
+    old = evening_job._drift_guard_block(
+        weights, list("ABCD"), design, specific, threshold
+    )
+    assert old is not None and old["fired"] is True
+    columns = evening_job.guard_columns(design)
+    assert (
+        evening_job._drift_guard_block(
+            weights, list("ABCD"), design, specific, threshold, columns=columns
+        )
+        is None
+    ), "reversal alone must not move the book"
+    quiet = evening_job._quiet_guard_block(
+        weights, design, threshold, columns=columns
+    )
+    # The reading the guard acts on is the market tilt it can still see; the 8.8%
+    # reversal is reported beside it, not silently forgotten.
+    assert quiet["exposure_before"] == pytest.approx(0.04)
+    assert quiet["exposure_before"] < threshold
+    assert quiet["exposure_before_all"] == pytest.approx(0.088)
+    assert quiet["excluded"] == ["reversal"]
+
+
+def test_a_momentum_breach_still_fires_and_leaves_reversal_alone() -> None:
+    from efb.models import fundamental as fx
+
+    design, u, v = _labelled_design(reversal=0.088, momentum=0.06)
+    weights = 0.25 * (u + v) + 0.01 * np.ones(4)
+    block = evening_job._drift_guard_block(
+        weights,
+        list("ABCD"),
+        design,
+        np.full(4, 0.02),
+        0.05,
+        columns=evening_job.guard_columns(design),
+    )
+    assert block is not None and block["fired"] is True
+    assert block["exposure_before"] == pytest.approx(0.06)
+    assert block["exposure_before_all"] == pytest.approx(0.088)
+    names = list(fx.ESTIMATED_NAMES)
+    corrected = np.asarray(block["weights"], dtype=float)
+    reversal = float(design[:, names.index("reversal")] @ corrected)
+    momentum = float(design[:, names.index("momentum")] @ corrected)
+    assert reversal == pytest.approx(0.088), "the excluded factor was traded anyway"
+    assert abs(momentum) < 0.005
+
+
+def test_the_guard_line_says_which_factor_it_is_not_watching() -> None:
+    from live import notify
+
+    line = notify._drift_guard_line(
+        {
+            "fired": False,
+            "exposure_before": 0.045,
+            "exposure_before_all": 0.088,
+            "excluded": ["reversal"],
+            "threshold": 0.05,
+            "nav": 1_000_000.0,
+            "turnover": 0.0,
+        }
+    )
+    assert line is not None
+    assert "4.50% of 5.00%" in line
+    assert "reversal 8.80% is not guarded" in line
+    # A block written before the exclusion existed has no aside and reads as it did.
+    old_line = notify._drift_guard_line(
+        {"fired": False, "exposure_before": 0.0371, "threshold": 0.05}
+    )
+    assert old_line == "Drift guard: looked, 3.71% of 5.00%, not fired"
