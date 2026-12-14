@@ -135,12 +135,29 @@ export function lastDay(snapshot: Snapshot): AttributionDay | null {
   )[rows.length - 1];
 }
 
+/**
+ * The rate the cash reference line is drawn at, a year.
+ *
+ * The page has no deposit or funding feed, so this is a stated assumption rather
+ * than a measured rate: one number, printed in the legend beside the line, so a
+ * reader can see what the comparison is. Change it here and the line, its legend
+ * and its end label move together.
+ */
+export const CASH_ANNUAL_RATE = 0.04;
+
+/** Sessions the cash line accrues over: the calendar the book trades. */
+const SESSIONS_PER_YEAR = 252;
+
 interface CumulativePoint {
   date: string;
   total: number;
   factor: number;
   idio: number;
   cost: number;
+  /** The S&P's own running return over the same sessions, in bp. A reference. */
+  spy: number;
+  /** Cash at `CASH_ANNUAL_RATE` over the same sessions, in bp. A reference. */
+  cash: number;
 }
 
 /** Cumulative P&L in bp, built from the daily rows the attribution wrote. */
@@ -154,17 +171,26 @@ export function cumulativePoints(snapshot: Snapshot, from: string | null = null)
   let factor = 0;
   let idio = 0;
   let cost = 0;
+  let spy = 0;
+  let cash = 0;
+  const cashPerSession = (CASH_ANNUAL_RATE * 1e4) / SESSIONS_PER_YEAR;
   return rows.map((row) => {
     total += (row.pnl_total ?? 0) * 1e4;
     factor += (row.pnl_factor ?? 0) * 1e4;
     idio += (row.pnl_idio ?? 0) * 1e4;
     cost += (row.pnl_cost ?? 0) * 1e4;
+    // The two references are earned on the same capital over the same sessions,
+    // so they are running totals like the rest and start from the same zero.
+    spy += (row.market_return ?? 0) * 1e4;
+    cash += cashPerSession;
     return {
       date: String(row.trade_date ?? "").slice(0, 10),
       total,
       factor,
       idio,
       cost,
+      spy,
+      cash,
     };
   });
 }
@@ -174,13 +200,21 @@ const COLORS = {
   factor: "#0284c7",
   idio: "#059669",
   cost: "#e11d48",
+  spy: "#64748b",
+  cash: "#a16207",
 } as const;
 
 interface SeriesLine {
-  key: "total" | "factor" | "idio" | "cost";
+  key: "total" | "factor" | "idio" | "cost" | "spy" | "cash";
   word: string;
   color: string;
   width: number;
+  /**
+   * The dash the reference lines are drawn with. They are not parts of the total -
+   * the book's own three are solid, and a dashed line says "this is what else the
+   * same capital could have done" without adding a fourth term to the sum.
+   */
+  dash?: string;
 }
 
 const SERIES: SeriesLine[] = [
@@ -188,6 +222,14 @@ const SERIES: SeriesLine[] = [
   { key: "factor", word: "factor", color: COLORS.factor, width: 2 },
   { key: "idio", word: "stock-specific", color: COLORS.idio, width: 2 },
   { key: "cost", word: "cost", color: COLORS.cost, width: 2 },
+  { key: "spy", word: "S&P 500", color: COLORS.spy, width: 1.5, dash: "6 4" },
+  {
+    key: "cash",
+    word: `cash ${(CASH_ANNUAL_RATE * 100).toFixed(2)}%/yr`,
+    color: COLORS.cash,
+    width: 1.5,
+    dash: "2 3",
+  },
 ];
 
 const DAY_MS = 86_400_000;
@@ -393,15 +435,24 @@ function rebalanceMarks(snapshot: Snapshot, known: Set<string>): RebalanceMark[]
   return marks;
 }
 
-/** The hover title every chart carries: the day and all four parts, in bp. */
+/** The hover title every chart carries: the day, all four parts, and any references. */
 function pointTitle(
   date: string,
   total: number,
   factor: number,
   idio: number,
   cost: number,
+  spy?: number,
+  cash?: number,
 ): string {
-  return `${date}: total ${total.toFixed(1)} bp, factor ${factor.toFixed(1)} bp, stock-specific ${idio.toFixed(1)} bp, cost ${cost.toFixed(1)} bp`;
+  const parts =
+    `${date}: total ${total.toFixed(1)} bp, factor ${factor.toFixed(1)} bp, ` +
+    `stock-specific ${idio.toFixed(1)} bp, cost ${cost.toFixed(1)} bp`;
+  if (spy === undefined && cash === undefined) return parts;
+  return (
+    `${parts}, S&P 500 ${(spy ?? 0).toFixed(1)} bp, ` +
+    `cash ${(cash ?? 0).toFixed(1)} bp`
+  );
 }
 
 function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since?: string | null }) {
@@ -425,7 +476,14 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
     snapshot.monthly?.cadence_strip?.next_rebalance,
   );
   const frame = plotFrame(dates, width, height, pad);
-  const values = points.flatMap((point) => [point.total, point.factor, point.idio, point.cost]);
+  const values = points.flatMap((point) => [
+    point.total,
+    point.factor,
+    point.idio,
+    point.cost,
+    point.spy,
+    point.cash,
+  ]);
   const axis = zeroAxis(Math.min(0, ...values), Math.max(0, ...values));
   const low = axis.low;
   const high = axis.high;
@@ -590,6 +648,7 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
             fill="none"
             stroke={series.color}
             strokeWidth={series.width}
+            strokeDasharray={series.dash}
             strokeLinecap="round"
             strokeLinejoin="round"
             data-series={series.key}
@@ -621,7 +680,17 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
               fill="transparent"
               pointerEvents="all"
             >
-              <title>{pointTitle(point.date, point.total, point.factor, point.idio, point.cost)}</title>
+              <title>
+                {pointTitle(
+                  point.date,
+                  point.total,
+                  point.factor,
+                  point.idio,
+                  point.cost,
+                  point.spy,
+                  point.cash,
+                )}
+              </title>
             </rect>
           );
         })}
@@ -1577,12 +1646,15 @@ export function Overview({
           title="cumulative P&L"
           info={
             <>
-              Each line is the running total of one part of the P&L, in basis points of
-              NAV, from the first live session. The total is the sum of factor,
-              stock-specific and cost. The dashed vertical marks are rebalance closes, and
-              the one on the right is the next rebuild. Each line carries its latest value
-              at its right end. Example: cost is {bps(cumulative?.pnl_cost)} since go-live,
-              and the last session moved it {bps(latest?.pnl_cost)}.
+              Each solid line is the running total of one part of the P&L, in basis points
+              of NAV, from the first live session. The total is the sum of factor,
+              stock-specific and cost. The two broken lines are references and are not
+              parts of that sum: the S&P 500's own return, and cash at
+              {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year, over the same sessions.
+              The dashed vertical marks are rebalance closes, and the one on the right is
+              the next rebuild. Each line carries its latest value at its right end.
+              Example: cost is {bps(cumulative?.pnl_cost)} since go-live, and the last
+              session moved it {bps(latest?.pnl_cost)}.
             </>
           }
         />
@@ -1604,7 +1676,9 @@ export function Overview({
               <>
                 The same running totals, started at the chosen close and re-based to zero
                 there, so a week of hold days is not flattened by the month before it. The
-                dashed vertical marks are rebalance closes since the start.
+                two broken lines are references, not parts of the total: the S&P 500 and
+                cash at {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year. The dashed
+                vertical marks are rebalance closes since the start.
               </>
             }
           />
