@@ -176,7 +176,8 @@ describe("the overview tab", () => {
     render(<SnapshotView snapshot={SERVED} now={NOW} />);
     const chart = document.querySelector("[data-overview-cumulative='true']");
     expect(chart).toBeTruthy();
-    expect(chart?.querySelectorAll("[data-series]").length).toBe(4);
+    // Four of the book's own terms plus the S&P and cash references.
+    expect(chart?.querySelectorAll("[data-series]").length).toBe(6);
     expect(chart?.querySelector("[data-overview-rebalance='2026-10-23']")).toBeTruthy();
     const rows = SERVED.attribution?.live?.daily ?? [];
     expect(document.querySelectorAll("[data-daily-bar]").length).toBe(rows.length);

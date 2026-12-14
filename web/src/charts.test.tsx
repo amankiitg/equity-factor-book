@@ -9,7 +9,7 @@ import { render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { SnapshotView } from "./App";
-import { cumulativePoints, exposureRows } from "./Overview";
+import { CASH_ANNUAL_RATE, cumulativePoints, exposureRows } from "./Overview";
 import type { Snapshot } from "./types";
 import served from "../fixtures/snapshot_2026-10-30_evening.json";
 
@@ -22,7 +22,7 @@ const chart = (): SVGElement => {
 };
 
 describe("the overview charts", () => {
-  it("draws the four cumulative lines solid, at two pixels or more", () => {
+  it("draws the book's four lines solid and the two references broken", () => {
     const svg = chart();
     const lines = Array.from(svg.querySelectorAll("[data-series]"));
     expect(lines.map((line) => line.getAttribute("data-series"))).toEqual([
@@ -30,15 +30,54 @@ describe("the overview charts", () => {
       "factor",
       "idio",
       "cost",
+      "spy",
+      "cash",
     ]);
-    for (const line of lines) {
+    // The book's own terms are solid and at least two pixels: the page's own lines
+    // come first and are the ones the reader is meant to compare against.
+    for (const line of lines.slice(0, 4)) {
       expect(line.getAttribute("stroke-dasharray")).toBeNull();
       expect(Number(line.getAttribute("stroke-width"))).toBeGreaterThanOrEqual(2);
     }
+    // The references are dashed and thinner, so they never read as part of the sum.
+    for (const key of ["spy", "cash"]) {
+      const line = svg.querySelector(`[data-series='${key}']`) as SVGElement;
+      expect(line.getAttribute("stroke-dasharray")).toBeTruthy();
+      expect(Number(line.getAttribute("stroke-width"))).toBeLessThan(2);
+    }
+    // Two references, two different dashes: they are told apart without colour.
+    expect(
+      new Set(
+        ["spy", "cash"].map((key) =>
+          svg.querySelector(`[data-series='${key}']`)?.getAttribute("stroke-dasharray"),
+        ),
+      ).size,
+    ).toBe(2);
     const total = svg.querySelector("[data-series='total']") as SVGElement;
     expect(Number(total.getAttribute("stroke-width"))).toBe(2.5);
     const colors = lines.map((line) => line.getAttribute("stroke"));
-    expect(new Set(colors).size).toBe(4);
+    expect(new Set(colors).size).toBe(6);
+  });
+
+  it("builds the two references from the sessions, not from the book's own P&L", () => {
+    const points = cumulativePoints(SERVED);
+    const rows = [...(SERVED.attribution?.live?.daily ?? [])].sort((a, b) =>
+      String(a.trade_date ?? "").localeCompare(String(b.trade_date ?? "")),
+    );
+    const last = points[points.length - 1];
+    // The S&P line is the market's own return, compounded over the same sessions.
+    const market = rows.reduce((sum, row) => sum + (row.market_return ?? 0), 0) * 1e4;
+    expect(last.spy).toBeCloseTo(market, 6);
+    // Cash accrues the stated rate over the same session count and nothing else.
+    const cash = (rows.length * CASH_ANNUAL_RATE * 1e4) / 252;
+    expect(last.cash).toBeCloseTo(cash, 6);
+    // Both start where the book's series starts: same zero, same dates.
+    expect(points[0].spy).toBeCloseTo((rows[0].market_return ?? 0) * 1e4, 6);
+    expect(points[0].cash).toBeCloseTo((CASH_ANNUAL_RATE * 1e4) / 252, 6);
+    // And they are references: the total is still the attribution's own pnl_total,
+    // so neither line is folded into it however far the two of them run.
+    const total = rows.reduce((sum, row) => sum + (row.pnl_total ?? 0), 0) * 1e4;
+    expect(last.total).toBeCloseTo(total, 6);
   });
 
   it("labels each line at its right end with its latest value", () => {
@@ -46,9 +85,15 @@ describe("the overview charts", () => {
     const points = cumulativePoints(SERVED);
     const last = points[points.length - 1];
     const labels = Array.from(svg.querySelectorAll("[data-line-label]"));
-    expect(labels.length).toBe(4);
+    expect(labels.length).toBe(6);
     for (const label of labels) {
-      const key = label.getAttribute("data-line-label") as "total" | "factor" | "idio" | "cost";
+      const key = label.getAttribute("data-line-label") as
+        | "total"
+        | "factor"
+        | "idio"
+        | "cost"
+        | "spy"
+        | "cash";
       expect(label.textContent?.trim()).toBe(
         `${last[key] >= 0 ? "+" : ""}${last[key].toFixed(0)}`,
       );
