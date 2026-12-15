@@ -403,6 +403,7 @@ def compose(
     excluded: list[dict[str, Any]] | None = None,
     excluded_tonight: list[dict[str, Any]] | None = None,
     pending_acquisitions: list[dict[str, Any]] | None = None,
+    merger_flags: list[dict[str, Any]] | None = None,
     asset_check: dict[str, Any] | None = None,
     thin_adv: list[dict[str, Any]] | None = None,
     init: bool = False,
@@ -792,6 +793,8 @@ def compose(
         lines.append(degraded)
     for acquisition in _pending_acquisition_lines(pending_acquisitions):
         lines.append(acquisition)
+    for flag in _merger_flag_lines(merger_flags):
+        lines.append(flag)
     tonight_line = _excluded_tonight_line(excluded_tonight)
     if tonight_line:
         # One sentence, every name, with the reason beside it. This is the line the
@@ -1084,6 +1087,26 @@ def _pending_acquisition_lines(rows: list[dict[str, Any]] | None) -> list[str]:
         terms = str(row.get("terms") or "").strip()
         tail = terms if terms else "terms not published"
         out.append(f"Pending acquisition: {target} by {acquirer} ({tail}).")
+    return out
+
+
+def _merger_flag_lines(rows: list[dict[str, Any]] | None) -> list[str]:
+    """The merger deals the loop did not write a row for, and why.
+
+    Owner decision, 2026-12-15: an automatic row is written only for a plain cash
+    deal whose target the universe clearly names. A stock deal, a record with no
+    terms, or one whose roles are unclear is said here so a person records it by
+    hand rather than the loop inventing a return.
+    """
+    out: list[str] = []
+    for row in rows or ():
+        ticker = str(row.get("ticker") or "").strip()
+        reason = str(row.get("reason") or "").strip()
+        if not ticker or not reason:
+            continue
+        acquirer = str(row.get("acquirer") or "").strip()
+        named = f"{ticker} by {acquirer}" if acquirer else ticker
+        out.append(f"Merger row not written: {named} ({reason}).")
     return out
 
 
@@ -1664,6 +1687,7 @@ def notify_run(
     excluded: list[dict[str, Any]] | None = None,
     excluded_tonight: list[dict[str, Any]] | None = None,
     pending_acquisitions: list[dict[str, Any]] | None = None,
+    merger_flags: list[dict[str, Any]] | None = None,
     asset_check: dict[str, Any] | None = None,
     api_key: str | None = None,
     poster: Callable[..., Any] | None = None,
@@ -1696,6 +1720,7 @@ def notify_run(
         excluded=excluded,
         excluded_tonight=excluded_tonight,
         pending_acquisitions=pending_acquisitions,
+        merger_flags=merger_flags,
         asset_check=asset_check,
         no_short=no_short,
         gross=gross,

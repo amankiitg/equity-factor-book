@@ -32,7 +32,7 @@ from efb import alpha as alpha_mod
 from efb import costs as costs_mod
 from efb import eval_risk, race, registry, size, universe
 from efb.build import hash_file
-from live import alpaca, cadence, exclusions, sizing
+from live import alpaca, cadence, exclusions, pending_deals as pending_deal_module, sizing
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA_ROOT = ROOT / "data"
@@ -2606,6 +2606,7 @@ def build_proposal(
     nav_source: str | None = None,
     floor_release: float | None = None,
     shortable: dict[str, bool] | None = None,
+    pending_targets: Mapping[str, str] | None = None,
     cadence_mode: int | None = None,
     cadence_anchor: object | None = None,
     completed_rebalances: Iterable[Any] | None = None,
@@ -2636,6 +2637,18 @@ def build_proposal(
     the sizing puts on the short side whose flag is `False` is dropped before the
     hedge and the floor, with the reason on the manifest and in the message. A ticker
     absent from the mapping is *not* dropped: an unanswered read is not a refusal.
+
+    `pending_targets` is the pending-deal filter, injected the same way and for the
+    same reason: the caller reads the broker's merger announcements, this module never
+    does. Each key is the **target** of an announced deal and the value is the reason
+    to publish; a name the sizing would buy leaves the book before the hedge and the
+    floor, so tonight's book is not a position pinned to a deal's spread. The
+    target-only guard is the caller's map's shape, not a rule here: an acquirer is
+    never a key, because a buyer keeps trading on its own fundamentals while it pays.
+    A held name is *not* dropped on a hold day - the published book is the book it
+    holds, and closing a position is not this filter's decision - but it is still
+    named on the exclusion line. `None` is off, and the book is unchanged weight for
+    weight.
 
     `floor_release` is item 12's band, and `None` reads it from the environment
     (`EFB_FLOOR_RELEASE`), where unset is off: at `1.0` the floor is released exactly
@@ -2942,6 +2955,46 @@ def build_proposal(
                 len(dropped_no_short),
                 ", ".join(str(row["ticker"]) for row in dropped_no_short),
             )
+    # The pending-deal filter, when the caller injected the announcements: a target of
+    # an announced deal leaves the book before the hedge and the floor. The holding
+    # case is deliberately untouched - a hold day publishes what it holds, and closing
+    # a position on a deal announcement is not a rule this filter was approved with -
+    # so a held target stays in the published book and is named on the line instead.
+    dropped_pending: list[dict[str, object]] = []
+    if pending_targets:
+        mapping = dict(pending_targets)
+        if held_weights is not None:
+            already_held = {str(name) for name in held_weights.index}
+            for ticker in list(mapping):
+                if ticker in already_held:
+                    mapping.pop(ticker)
+        keep_names, dropped_pending = pending_deal_module.drop_targets(names, mapping)
+        if not keep_names:
+            raise ValueError(
+                "the pending-deal filter leaves no name at all: the feed's answer is "
+                "the fetch having broken, not a market with nothing to hold"
+            )
+        if dropped_pending:
+            if len(keep_names) < MIN_NAMES:
+                raise ValueError(
+                    f"the pending-deal filter leaves only {len(keep_names)} name(s), "
+                    f"below the {MIN_NAMES} floor: the feed's answer is the fetch "
+                    "having broken, not a market with nothing to hold"
+                )
+            keep_mask = np.array(
+                [str(name) in set(keep_names) for name in names], dtype=bool
+            )
+            names = keep_names
+            design = design[keep_mask]
+            specific = specific[keep_mask]
+            z = z[keep_mask]
+            alpha_vec = alpha_vec[keep_mask]
+            weights = weights[keep_mask]
+            logger.warning(
+                "%d name(s) left the book before sizing because a merger is pending: %s",
+                len(dropped_pending),
+                ", ".join(str(row["ticker"]) for row in dropped_pending),
+            )
     # The close, and the names it cannot price, before anything is measured on the
     # book: a hold day's guard measures the book it will actually hold, and a name
     # with no print is not in that book.
@@ -3199,6 +3252,17 @@ def build_proposal(
             for row in dropped_no_short
         ),
         (
+            # A pending deal is a standing fact about the universe, not tonight's
+            # data: one is not the fetch having broken, so these never trip the stop.
+            exclusions.Exclusion(
+                str(row["ticker"]),
+                str(row["reason"]),
+                "pending deals",
+                transient=False,
+            )
+            for row in dropped_pending
+        ),
+        (
             exclusions.Exclusion(name, "no GICS row", "sectors", transient=False)
             for name in still_no_gics
         ),
@@ -3230,6 +3294,17 @@ def build_proposal(
         # precheck is on, and the count beside them so the two cannot disagree.
         "n_dropped_no_short": len(dropped_no_short),
         "dropped_no_short": dropped_no_short,
+        # The pending-deal filter's own list, emitted only when it named a name: with
+        # no announcements injected the manifest is the one `main` writes, key for
+        # key, which is the identity test's contract.
+        **(
+            {
+                "n_dropped_pending_deal": len(dropped_pending),
+                "dropped_pending_deal": dropped_pending,
+            }
+            if dropped_pending
+            else {}
+        ),
         # Which floor rule built this book: `1.0` is the release-at-the-floor rule the
         # loop has always used, and a fraction below it is item 12's band. A row read
         # back months later has to say which of the two its book came from.
