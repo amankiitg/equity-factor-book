@@ -86,11 +86,18 @@ export interface SincePnl {
   unexplained: number;
 }
 
-/** The daily rows on or after a date, oldest first: the start date's own row is in. */
+/**
+ * The daily rows after a date, oldest first.
+ *
+ * The close `date` is the base the chart starts from, so its own session is not
+ * counted: the first counted session is the next one. That is the same rule the
+ * cumulative chart draws (each line starts at 0 on the close before its first
+ * counted session), so the card and the chart's end label are the same number.
+ */
 export function sinceRows(snapshot?: Snapshot | null, date?: string | null): AttributionDay[] {
   if (!date) return [];
   return [...(snapshot?.attribution?.live?.daily ?? [])]
-    .filter((row) => String(row.trade_date ?? "").slice(0, 10) >= date)
+    .filter((row) => String(row.trade_date ?? "").slice(0, 10) > date)
     .sort((a, b) => String(a.trade_date ?? "").localeCompare(String(b.trade_date ?? "")));
 }
 

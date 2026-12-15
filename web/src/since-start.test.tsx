@@ -77,8 +77,8 @@ describe("the default start is the last rebalance, and reads the record", () => 
     expect(live?.textContent).toContain("-226.1 bp");
     expect(cumulative).not.toBeNull();
     const started = document.querySelector('[data-kpi="since-start"]');
-    expect(started?.textContent).toContain("-89.3 bp");
-    expect(since?.days).toBe(16);
+    expect(started?.textContent).toContain("-52.8 bp");
+    expect(since?.days).toBe(15);
     // The four terms on the card are the rows' own, and they add to the total.
     const parts = (since?.factor ?? 0) + (since?.idio ?? 0) + (since?.cost ?? 0) + (since?.unexplained ?? 0);
     expect(parts).toBeCloseTo(since?.total ?? 0, 9);
@@ -129,5 +129,25 @@ describe("the picker itself", () => {
       "10-30: drift guard, 6.41% -> 0.41%",
       "10-23: rebalance",
     ]);
+  });
+});
+
+describe("every P&L card equals its chart's end label", () => {
+  it("reads the same number on the card and at the right end of the line", () => {
+    draw("2026-10-23");
+    const pairs: Array<[string, string]> = [
+      ['[data-kpi="since"] .efb-stat', '[data-overview-cumulative="true"]'],
+      ['[data-kpi="since-start"] .efb-stat', "[data-since-chart]"],
+    ];
+    for (const [card, chart] of pairs) {
+      const cardText = text(card).trim();
+      const label = document
+        .querySelector(`${chart} [data-line-label="total"]`)
+        ?.textContent?.trim();
+      // One decimal in both places, and the same sign and digits: "-52.8" on the
+      // line is "-52.8 bp" on the card, never a whole-bp rounding of it.
+      expect(label).toMatch(/^[+-]?\d+\.\d$/);
+      expect(cardText).toBe(`${label} bp`);
+    }
   });
 });
