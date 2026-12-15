@@ -151,3 +151,17 @@ describe("every P&L card equals its chart's end label", () => {
     }
   });
 });
+
+describe("the attribution tab's since figures follow the same rule", () => {
+  it("sums the sessions after the start close, not the close itself", () => {
+    draw("2026-10-23");
+    const btn = document.querySelector('button[data-view="attribution"]');
+    if (btn) (btn as HTMLElement).click();
+    const card = document.querySelector('[data-since-card="total"]');
+    const since = pnlSince(DOC, "2026-10-23");
+    expect(card).not.toBeNull();
+    expect(card?.textContent ?? "").toContain(
+      `${(since?.total ?? 0) >= 0 ? "+" : ""}${(since?.total ?? 0).toFixed(1)} bp`,
+    );
+  });
+});
