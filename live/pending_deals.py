@@ -1,4 +1,4 @@
-"""The pending-deal filter, and the merger row a completion will need.
+"""The pending-deal filter, and the one merger row the loop may write itself.
 
 Two jobs, one read of the broker's merger announcements.
 
@@ -6,8 +6,9 @@ Two jobs, one read of the broker's merger announcements.
 target does not trade on its own fundamentals between announcement and completion:
 it trades at the consideration less a spread that closes as the date approaches, so
 a signal fitted on its own history is measuring the deal, and the sizing is buying a
-bond substitute. The filter therefore leaves a *target* out of tonight's book until
-the deal completes, and the completion session itself is priced by the merger record
+bond substitute. The filter therefore leaves a *target* out of tonight's book, and a
+held target is sold on a rebalance day rather than carried through the spread (owner
+decision, 2026-12-15). The completion session itself is priced by the merger record
 in `live.corporate_actions` rather than by a return the vendor never printed.
 
 **The guard.** Only the target. The acquirer keeps trading on its own fundamentals for
@@ -17,18 +18,25 @@ the target symbol and nothing else, and a symbol that only appears as the acquir
 never a reason to leave the book. That is the target-only guard this was approved
 with on 2026-12-04.
 
-**The rows.** The broker's announcement carries the terms the record needs - the
-acquirer's shares per target share (`new_rate`) and the cash leg (`cash`), the same
-two numbers the manual `scripts/record_merger.py` writes - and, unlike the KVUE
-completion record, an update record carries them before the completion. A row is
-written once its effective date has arrived, so the evening that appends the
-completion session finds the record `extend_returns` needs without anyone typing in
-the numbers. A deal that breaks never gets a row, because a row only appears once the
-feed says the date has passed; and if one is wrong, `mergers_from_rows` reads it
-back and `_apply_merger` refuses to price a record whose ratio cannot be used.
+**Pending is the date.** A deal is pending until its effective (ex) date has passed
+(owner decision, 2026-12-15). The announcement's subtype is not the test: the feed
+carries a bare merger record, an update and a completion, and the date is the one
+thing that says when the target stops trading on its own. A record with no date
+cannot be said to have passed, so it stays pending - the safe direction.
+
+**The rows are written only where the loop is sure.** The broker's announcement
+carries terms - the acquirer's shares per target share (`new_rate`) and the cash leg
+(`cash`) - and an update record carries them before the completion. Automatic
+writing is narrow by owner decision (2026-12-15): only a **plain cash** deal, only
+when the tracked (universe) name is clearly the **target**, and only once its
+effective date has arrived. Everything else - a stock or cash-and-stock deal, a
+record with no terms, a record whose roles are unclear - is **flagged in the email
+instead of written**, so a person records it by hand. If the feed names both sides as
+the target in two records for the same pair, the roles are unclear and nothing is
+written.
 
 Nothing here talks to the broker or the store. The caller reads the announcements
-(`live.alpaca.pending_acquisitions` owns that read), this module decides what they
+(`live.alpaca.merger_announcements` owns that read), this module decides what they
 mean, and the caller writes the rows it returns.
 """
 
@@ -45,8 +53,6 @@ PENDING_REASON = "pending acquisition, announced"
 # The row's source, so a reader can tell an automatic record from a manual one and
 # from the vendor's split rows in the same table.
 AUTO_SOURCE = "broker.announcement"
-# The subtype that means the deal has happened. Anything else the feed returns is a
-# deal in progress: an update to the terms, or a bare merger record.
 COMPLETION = "merger_completion"
 
 
@@ -56,9 +62,8 @@ class Deal:
 
     `target` is the name whose series ends, which is the only symbol the filter and
     the row ever name. `acquirer` is kept for the message, never for the filter.
-    `ratio` and `cash` are the feed's own numbers: `None` and `0.0` respectively when
-    the record does not carry the term, which is the KVUE completion record's shape
-    and the reason the manual script exists.
+    `ratio` is None when the record carries no share leg (a cash deal, or the terms
+    not published); `cash` is 0.0 when it carries no cash leg.
     """
 
     target: str
@@ -69,18 +74,14 @@ class Deal:
     effective: pd.Timestamp | None = None
 
     @property
-    def pending(self) -> bool:
-        """Whether the deal has not completed yet."""
-        return self.subtype != COMPLETION
+    def cash_only(self) -> bool:
+        """A plain cash deal: a cash leg and no share leg."""
+        return self.ratio is None and self.cash > 0
 
     @property
     def priced_terms(self) -> bool:
         """Whether the record carries a cash leg or a share ratio to price with."""
         return self.cash > 0 or self.ratio is not None
-
-    @property
-    def has_deadline(self) -> bool:
-        return self.effective is not None
 
     def label(self) -> str:
         """`KVUE by KMB` for a sentence."""
@@ -121,11 +122,9 @@ def _effective(record: Any) -> pd.Timestamp | None:
     """The date the deal takes effect, from whichever date the feed carries.
 
     Alpaca's announcement carries `ex_date` for a merger (the session the target
-    stops trading under its own symbol) and `payable_date` for the consideration; the
-    KVUE record carried neither, which is why a record without one is kept here and
-    simply never becomes a row on its own. Read defensively because the field set
-    differs by `ca_type` and the stub in the tests carries only what the term test
-    needs.
+    stops trading under its own symbol) and `payable_date` for the consideration;
+    the KVUE record carried neither, which is why a record without one is kept here,
+    stays pending, and is never written automatically.
     """
     for field in ("ex_date", "payable_date", "effective_date"):
         stamp = _stamp(getattr(record, field, None))
@@ -166,8 +165,7 @@ def deals(records: Iterable[Any] | None) -> list[Deal]:
 
     Two records for one target are one deal: the feed sends the update and later the
     completion, and the second must not double the row. The record that carries terms
-    wins, and on a tie the later effective date wins, because the later record is the
-    one that supersedes.
+    wins, and on a tie the later effective date wins.
     """
     best: dict[str, Deal] = {}
     for record in records or ():
@@ -185,20 +183,45 @@ def deals(records: Iterable[Any] | None) -> list[Deal]:
     return [best[target] for target in sorted(best)]
 
 
+def is_pending(deal: Deal, as_of: Any) -> bool:
+    """Whether the deal's effective date has not passed on `as_of`.
+
+    A record with no date is pending: the date is what ends it, and a date the feed
+    did not carry cannot be assumed to have gone by.
+    """
+    session = _stamp(as_of)
+    if session is None or deal.effective is None:
+        return True
+    return deal.effective > session
+
+
+def _swapped(rows: Iterable[Deal]) -> set[str]:
+    """Targets whose pair appears with the roles the other way round.
+
+    KMB -> KVUE and KVUE -> KMB in one window is the feed naming the same deal from
+    both ends, or the roles swapped. Nothing is written automatically for either.
+    """
+    pairs = {(row.target, row.acquirer) for row in rows if row.acquirer}
+    return {
+        target for (target, acquirer) in pairs if acquirer and (acquirer, target) in pairs
+    }
+
+
 def filter_targets(
-    rows: Iterable[Deal] | None, symbols: Iterable[str] | None
+    rows: Iterable[Deal] | None, symbols: Iterable[str] | None, as_of: Any = None
 ) -> dict[str, str]:
     """The pending targets in `symbols`, each with the reason to publish.
 
     The target-only guard lives here: a symbol that is the deal's acquirer is not in
     the answer, and the caller must read this map rather than `pending_acquisitions`
     - the latter names both sides because the mail should, and filtering on it would
-    take the buyer out of the book for buying.
+    take the buyer out of the book for buying. A deal is pending until its effective
+    date has passed (`is_pending`, which reads `as_of`).
     """
     wanted = {_text(symbol) for symbol in symbols or () if _text(symbol)}
     out: dict[str, str] = {}
     for row in rows or ():
-        if not row.pending:
+        if not is_pending(row, as_of):
             continue
         if row.target not in wanted:
             continue
@@ -229,39 +252,115 @@ def drop_targets(
     return kept, dropped
 
 
-def merger_rows(rows: Iterable[Deal] | None, as_of: Any) -> list[dict[str, object]]:
-    """The corporate-action rows the announcements imply, for this session.
+def _not_written_reason(
+    deal: Deal, as_of: Any, swapped: set[str]
+) -> str:
+    """Why a deal gets a line in the email instead of a row in the table."""
+    if deal.target in swapped:
+        return "the announcement names both sides, roles unclear"
+    if deal.ratio is not None:
+        return "cash-and-stock deal, record it by hand"
+    if deal.cash <= 0:
+        return "terms not published"
+    if not deal.acquirer:
+        return "no acquirer on the record"
+    if deal.effective is None:
+        return "no effective date on the announcement"
+    return ""
 
-    A row is written when the record carries terms and its effective date has
-    arrived: that is the session whose return `_apply_merger` will price, and until
-    then the target is still trading under its own symbol and a row would null the
-    returns the panel still needs. The shape is `merger_rows`' shape in
-    `live.corporate_actions`, field for field, so `mergers_from_rows` reads it back
-    as the same record.
+
+def automatic_rows(
+    rows: Iterable[Deal] | None,
+    as_of: Any,
+    symbols: Iterable[str] | None = None,
+) -> list[dict[str, object]]:
+    """The one row shape the loop may write itself, for this session.
+
+    Owner decision 2026-12-15: **plain cash only**, and only where the tracked name
+    is clearly the **target**. So a row is written when the record has a cash leg
+    and no share leg, names an acquirer and a target that are not swapped elsewhere
+    in the window, the target is one of the tracked symbols, and the effective date
+    has arrived. Anything else is `flagged` for the email, not written.
+
+    The shape is `merger_rows`' shape in `live.corporate_actions`, field for field,
+    so `mergers_from_rows` reads it back as the same record.
     """
     session = _stamp(as_of)
     if session is None:
         return []
+    wanted = {_text(symbol) for symbol in symbols or () if _text(symbol)}
+    rows_list = list(rows or ())
+    swapped = _swapped(rows_list)
     out: list[dict[str, object]] = []
-    for row in rows or ():
-        if not row.priced_terms or row.effective is None:
+    for row in rows_list:
+        if not wanted or row.target not in wanted:
             continue
-        if row.effective > session:
+        if not row.cash_only or not row.acquirer:
             continue
-        ratio = row.ratio
+        if row.target in swapped:
+            continue
+        if row.effective is None or row.effective > session:
+            continue
         out.append(
             {
                 "trade_date": row.effective.date().isoformat(),
                 "ticker": row.target,
                 "effective_date": row.effective.date().isoformat(),
-                "factor": float(ratio) if ratio is not None else None,
+                "factor": None,
                 "source": AUTO_SOURCE,
                 "cross_check_ratio": None,
                 "explained_by": "merger",
-                "new_ticker": row.acquirer or None,
+                "new_ticker": None,
                 "source_rate": 1.0,
-                "new_rate": float(ratio) if ratio is not None else None,
+                "new_rate": None,
                 "cash_per_share": float(row.cash),
+            }
+        )
+    return out
+
+
+def flagged(
+    rows: Iterable[Deal] | None,
+    as_of: Any,
+    symbols: Iterable[str] | None = None,
+) -> list[dict[str, object]]:
+    """The deals that touch the book and are not written automatically, with why.
+
+    One line per deal for the email: a name the owner has to record by hand is
+    said out loud rather than dropped. A deal that is simply still pending (its date
+    has not arrived) is not a flag - the row will be written on the effective date.
+    """
+    wanted = {_text(symbol) for symbol in symbols or () if _text(symbol)}
+    rows_list = list(rows or ())
+    swapped = _swapped(rows_list)
+    written = {str(row["ticker"]) for row in automatic_rows(rows_list, as_of, wanted)}
+    out: list[dict[str, object]] = []
+    for row in rows_list:
+        if row.target in written:
+            continue
+        if wanted and row.target not in wanted and row.acquirer not in wanted:
+            continue
+        # A plain cash deal still waiting for its effective date is not a flag: the
+        # row is written on the date, and the pending line already names the name.
+        if (
+            row.cash_only
+            and row.acquirer
+            and row.target not in swapped
+            and row.effective is not None
+            and is_pending(row, as_of)
+        ):
+            continue
+        reason = _not_written_reason(row, as_of, swapped)
+        if not reason:
+            continue
+        out.append(
+            {
+                "ticker": row.target,
+                "acquirer": row.acquirer,
+                "reason": reason,
+                "terms": f"{row.ratio or 0:g} shares + ${row.cash:g} cash"
+                if row.ratio is not None
+                else (f"${row.cash:g} cash" if row.cash > 0 else ""),
             }
         )
     return out

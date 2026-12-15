@@ -2222,6 +2222,7 @@ def main() -> int:
         # prices that completion session from, so nobody types the terms in.
         pending_mergers: list[dict[str, Any]] = []
         pending_targets: dict[str, str] = {}
+        merger_flags: list[dict[str, Any]] = []
         try:
             from live import alpaca as alpaca_module  # noqa: PLC0415 - path setup
             from live import pending_deals  # noqa: PLC0415 - path setup
@@ -2258,8 +2259,11 @@ def main() -> int:
             deals = pending_deals.deals(
                 alpaca_module.merger_announcements(client=client, cache=cache)
             )
+            as_of_session = gate["target_close"]
             pending_targets = pending_deals.filter_targets(
-                deals, universe_names or [str(name) for name in held]
+                deals,
+                universe_names or [str(name) for name in held],
+                as_of=as_of_session,
             )
             if pending_targets:
                 logger.warning(
@@ -2271,11 +2275,22 @@ def main() -> int:
                     ),
                 )
             tracked = set(universe_names) | {str(name).upper() for name in held}
-            rows_for_store = [
-                row
-                for row in pending_deals.merger_rows(deals, gate["target_close"])
-                if str(row.get("ticker") or "").upper() in tracked
-            ]
+            # Owner decision, 2026-12-15: rows are written automatically only for a
+            # plain cash deal whose target the universe clearly names. Everything
+            # else that touches the book - a stock deal, unpublished terms, swapped
+            # roles - is flagged in the email for a person to record by hand.
+            rows_for_store = pending_deals.automatic_rows(
+                deals, as_of_session, tracked
+            )
+            merger_flags = pending_deals.flagged(deals, as_of_session, tracked)
+            if merger_flags:
+                logger.warning(
+                    "%d merger deal(s) are not written automatically: %s",
+                    len(merger_flags),
+                    ", ".join(
+                        f"{row['ticker']} ({row['reason']})" for row in merger_flags
+                    ),
+                )
             if rows_for_store and dry_run:
                 logger.info(
                     "dry run: %d merger row(s) would be written: %s",
@@ -2717,6 +2732,7 @@ def main() -> int:
         # before a proposal exists and so are not on its manifest.
         excluded_tonight=suspended_names,
         pending_acquisitions=pending_mergers,
+        merger_flags=merger_flags,
         # How the morning's submit checked each leg's asset. Carried even when it
         # is healthy, so the manifest records the mode the night was checked in.
         asset_check=morning.get("asset_check"),
