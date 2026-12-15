@@ -1775,12 +1775,14 @@ function PeriodView({
   const points = runningTotals(rows);
   const from = dateOnly(period.first_day);
   const to = dateOnly(period.last_day);
-  // The same rows from the chosen close: the four terms summed there, and a chart
-  // re-based to zero at it. Read from the same daily rows as everything above, so the
-  // two readings of one series cannot disagree about a day.
+  // The same rows after the chosen close: the four terms summed there, and a chart
+  // starting at zero on that close. The close is the base, so its own session is not
+  // counted - the rule the overview's since card and chart follow. Read from the same
+  // daily rows as everything above, so the two readings of one series cannot disagree
+  // about a day.
   const sinceRows =
     since && live
-      ? carried.filter((day) => (dateOnly(day.trade_date) ?? "") >= since)
+      ? carried.filter((day) => (dateOnly(day.trade_date) ?? "") > since)
       : [];
   const sinceSum = (pick: (day: AttributionDay) => number | null | undefined): number =>
     sinceRows.reduce((total, day) => total + (pick(day) ?? 0), 0) * 1e4;
