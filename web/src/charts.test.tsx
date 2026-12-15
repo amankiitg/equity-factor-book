@@ -73,23 +73,41 @@ describe("the overview charts", () => {
     const scale = spyVolScale(SERVED);
     const last = points[points.length - 1];
     // The S&P line is the market's own return times the one volatility factor,
-    // over every session after the base close.
-    const market =
-      rows.slice(1).reduce((sum, row) => sum + (row.market_return ?? 0), 0) * 1e4;
+    // over the go-live panel's counted sessions: every live session, the first
+    // included, because its zero is the close before that first session.
+    const market = rows.reduce((sum, row) => sum + (row.market_return ?? 0), 0) * 1e4;
     expect(last.spy).toBeCloseTo(market * scale, 6);
     // Cash accrues the stated rate over the same sessions and nothing else.
-    const cash = ((rows.length - 1) * CASH_ANNUAL_RATE * 1e4) / 252;
+    const cash = (rows.length * CASH_ANNUAL_RATE * 1e4) / 252;
     expect(last.cash).toBeCloseTo(cash, 6);
-    // Every line starts at exactly zero on the first plotted close: the move of
-    // that session is before the measurement window.
-    for (const key of ["total", "factor", "idio", "cost", "spy", "cash"] as const) {
-      expect(points[0][key]).toBe(0);
-    }
+    // The go-live panel starts at zero on the close before the first live session,
+    // so its first plotted point already carries that first session's move.
+    expect(points[0].total).toBeCloseTo((rows[0].pnl_total ?? 0) * 1e4, 6);
+    expect(points[0].spy).toBeCloseTo((rows[0].market_return ?? 0) * 1e4 * scale, 6);
+    expect(points[0].cash).toBeCloseTo((CASH_ANNUAL_RATE * 1e4) / 252, 6);
     // And they are references: the total is still the attribution's own pnl_total
     // over the same window, so neither line is folded into it.
-    const total =
-      rows.slice(1).reduce((sum, row) => sum + (row.pnl_total ?? 0), 0) * 1e4;
+    const total = rows.reduce((sum, row) => sum + (row.pnl_total ?? 0), 0) * 1e4;
     expect(last.total).toBeCloseTo(total, 6);
+  });
+
+  it("ends the go-live panel at the P&L since go-live card", () => {
+    render(<SnapshotView snapshot={SERVED} now={NOW} />);
+    const card = document.querySelector("[data-kpi='since'] .efb-stat")?.textContent?.trim() ?? "";
+    const label = document
+      .querySelector("[data-overview-cumulative='true'] [data-line-label='total']")
+      ?.textContent?.trim();
+    const points = cumulativePoints(SERVED);
+    const last = points[points.length - 1];
+    // The label is the card's own number: same sum, printed rounded to whole bp.
+    expect(label).toBe(`${last.total >= 0 ? "+" : ""}${last.total.toFixed(0)}`);
+    const cardValue = Number(card.replace(/[^0-9.+-]/g, ""));
+    expect(Number.isFinite(cardValue)).toBe(true);
+    expect(Math.abs(Number(label) - cardValue)).toBeLessThanOrEqual(0.5);
+    // And both are the attribution's own cumulative, so the first session is in.
+    const cumulative = SERVED.attribution?.live?.cumulative?.pnl_total ?? 0;
+    expect(last.total).toBeCloseTo(cumulative * 1e4, 6);
+    expect(card).toBe(`${cumulative >= 0 ? "+" : ""}${(cumulative * 1e4).toFixed(1)} bp`);
   });
 
   it("scales the S&P by the book's own volatility, one factor for every panel", () => {

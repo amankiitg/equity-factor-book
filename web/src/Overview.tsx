@@ -210,12 +210,15 @@ export function cumulativePoints(snapshot: Snapshot, from: string | null = null)
   let spy = 0;
   let cash = 0;
   const cashPerSession = (CASH_ANNUAL_RATE * 1e4) / SESSIONS_PER_YEAR;
+  // Every series starts at zero on the close just before the first session it
+  // counts. A since panel is given that close as `from`: its first row is the
+  // close itself, so all six lines are exactly zero there and the session that
+  // ends on it (11-23's own rally) is not counted. The go-live panel has no row for
+  // the close before the first live session, so it counts that first session
+  // instead and its end label is the same number as the "P&L since go-live" card.
+  const base = from ? 0 : -1;
   return rows.map((row, index) => {
-    // The first plotted date is the base close, so every line is exactly zero
-    // there and the move of that session is before the measurement window. On the
-    // panel since the 11-23 close that is 11-23's own rally, which is not counted;
-    // on the go-live panel it is the go-live close. Every line rebases together.
-    if (index > 0) {
+    if (index > base) {
       total += (row.pnl_total ?? 0) * 1e4;
       factor += (row.pnl_factor ?? 0) * 1e4;
       idio += (row.pnl_idio ?? 0) * 1e4;
@@ -1731,7 +1734,8 @@ export function Overview({
           info={
             <>
               Each solid line is the running total of one part of the P&L, in basis points
-              of NAV, from the go-live close. The total is the sum of factor,
+              of NAV, measured from the close before the first live session, so the first
+              session is counted. The total is the sum of factor,
               stock-specific and cost. The two broken lines are references and are not
               parts of that sum: the S&P 500's own return{" "}
               <em>scaled to the book's volatility</em> (its daily standard deviation over
