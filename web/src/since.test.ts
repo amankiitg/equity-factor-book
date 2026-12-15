@@ -77,17 +77,18 @@ describe("the P&L since a chosen date", () => {
     { trade_date: "2026-11-04", pnl_total: 0.003, pnl_factor: 0.0003, pnl_idio: 0.0027, pnl_cost: 0, pnl_unexplained: 0 },
   ];
 
-  it("sums only the rows on or after the date", () => {
+  it("sums only the rows after the date: the close itself is the base", () => {
     const since = pnlSince({ attribution: { live: { daily } } } as never, "2026-11-03");
-    expect(since?.days).toBe(2);
-    expect(since?.total).toBeCloseTo(10, 6);
-    expect(since?.factor).toBeCloseTo(1, 6);
-    expect(since?.idio).toBeCloseTo(9, 6);
+    expect(since?.days).toBe(1);
+    expect(since?.total).toBeCloseTo(30, 6);
+    expect(since?.factor).toBeCloseTo(3, 6);
+    expect(since?.idio).toBeCloseTo(27, 6);
   });
 
   it("carries the unexplained remainder, so the four terms add to the total", () => {
     const rows = [
       { trade_date: "2026-11-04", pnl_total: -0.00199636, pnl_factor: -0.00055867, pnl_idio: 0.00133271, pnl_cost: -0.00284073, pnl_unexplained: 0.00007033 },
+      { trade_date: "2026-11-05", pnl_total: -0.00199636, pnl_factor: -0.00055867, pnl_idio: 0.00133271, pnl_cost: -0.00284073, pnl_unexplained: 0.00007033 },
     ];
     const since = pnlSince({ attribution: { live: { daily: rows } } } as never, "2026-11-04");
     expect(since?.total).toBeCloseTo(-19.9636, 3);
