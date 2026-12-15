@@ -148,13 +148,48 @@ export const CASH_ANNUAL_RATE = 0.04;
 /** Sessions the cash line accrues over: the calendar the book trades. */
 const SESSIONS_PER_YEAR = 252;
 
+/**
+ * How far the S&P 500 is scaled so its swings are the book's, over the live sessions.
+ *
+ * The S&P's daily standard deviation and the book's own, both measured over every
+ * daily row the attribution wrote since go-live, and their ratio: the book runs at
+ * roughly a tenth of the index's volatility, so an unscaled index line dwarfs it.
+ * One factor for the whole page - the go-live panel and the since panels are drawn
+ * to the same ruler, and the legend prints the number it used.
+ */
+export function spyVolScale(snapshot: Snapshot): number {
+  const pairs: Array<[number, number]> = [];
+  for (const row of snapshot.attribution?.live?.daily ?? []) {
+    const book = row.pnl_total;
+    const market = row.market_return;
+    if (
+      typeof book === "number" &&
+      typeof market === "number" &&
+      Number.isFinite(book) &&
+      Number.isFinite(market)
+    ) {
+      pairs.push([book, market]);
+    }
+  }
+  const sd = (values: number[]): number => {
+    if (values.length < 2) return 0;
+    const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
+    const variance =
+      values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (values.length - 1);
+    return Math.sqrt(variance);
+  };
+  const market = sd(pairs.map((pair) => pair[1]));
+  if (!(market > 0)) return 1;
+  return sd(pairs.map((pair) => pair[0])) / market;
+}
+
 interface CumulativePoint {
   date: string;
   total: number;
   factor: number;
   idio: number;
   cost: number;
-  /** The S&P's own running return over the same sessions, in bp. A reference. */
+  /** The S&P's running return, scaled to the book's volatility, in bp. A reference. */
   spy: number;
   /** Cash at `CASH_ANNUAL_RATE` over the same sessions, in bp. A reference. */
   cash: number;
@@ -162,6 +197,7 @@ interface CumulativePoint {
 
 /** Cumulative P&L in bp, built from the daily rows the attribution wrote. */
 export function cumulativePoints(snapshot: Snapshot, from: string | null = null): CumulativePoint[] {
+  const scale = spyVolScale(snapshot);
   const rows = [...(snapshot.attribution?.live?.daily ?? [])]
     // Re-based to zero at the start: the series begins on the first row at or after
     // the chosen close and every running total below is measured from that zero.
@@ -174,15 +210,24 @@ export function cumulativePoints(snapshot: Snapshot, from: string | null = null)
   let spy = 0;
   let cash = 0;
   const cashPerSession = (CASH_ANNUAL_RATE * 1e4) / SESSIONS_PER_YEAR;
-  return rows.map((row) => {
-    total += (row.pnl_total ?? 0) * 1e4;
-    factor += (row.pnl_factor ?? 0) * 1e4;
-    idio += (row.pnl_idio ?? 0) * 1e4;
-    cost += (row.pnl_cost ?? 0) * 1e4;
-    // The two references are earned on the same capital over the same sessions,
-    // so they are running totals like the rest and start from the same zero.
-    spy += (row.market_return ?? 0) * 1e4;
-    cash += cashPerSession;
+  // Every series starts at zero on the close just before the first session it
+  // counts. A since panel is given that close as `from`: its first row is the
+  // close itself, so all six lines are exactly zero there and the session that
+  // ends on it (11-23's own rally) is not counted. The go-live panel has no row for
+  // the close before the first live session, so it counts that first session
+  // instead and its end label is the same number as the "P&L since go-live" card.
+  const base = from ? 0 : -1;
+  return rows.map((row, index) => {
+    if (index > base) {
+      total += (row.pnl_total ?? 0) * 1e4;
+      factor += (row.pnl_factor ?? 0) * 1e4;
+      idio += (row.pnl_idio ?? 0) * 1e4;
+      cost += (row.pnl_cost ?? 0) * 1e4;
+      // The two references are earned on the same capital over the same sessions,
+      // so they are running totals like the rest and start from the same zero.
+      spy += (row.market_return ?? 0) * 1e4 * scale;
+      cash += cashPerSession;
+    }
     return {
       date: String(row.trade_date ?? "").slice(0, 10),
       total,
@@ -217,20 +262,29 @@ interface SeriesLine {
   dash?: string;
 }
 
-const SERIES: SeriesLine[] = [
-  { key: "total", word: "total", color: COLORS.total, width: 2.5 },
-  { key: "factor", word: "factor", color: COLORS.factor, width: 2 },
-  { key: "idio", word: "stock-specific", color: COLORS.idio, width: 2 },
-  { key: "cost", word: "cost", color: COLORS.cost, width: 2 },
-  { key: "spy", word: "S&P 500", color: COLORS.spy, width: 1.5, dash: "6 4" },
-  {
-    key: "cash",
-    word: `cash ${(CASH_ANNUAL_RATE * 100).toFixed(2)}%/yr`,
-    color: COLORS.cash,
-    width: 1.5,
-    dash: "2 3",
-  },
-];
+/** The lines the chart draws, with the S&P's own volatility factor in its name. */
+function seriesFor(scale: number): SeriesLine[] {
+  return [
+    { key: "total", word: "total", color: COLORS.total, width: 2.5 },
+    { key: "factor", word: "factor", color: COLORS.factor, width: 2 },
+    { key: "idio", word: "stock-specific", color: COLORS.idio, width: 2 },
+    { key: "cost", word: "cost", color: COLORS.cost, width: 2 },
+    {
+      key: "spy",
+      word: `S&P 500, scaled to the book's volatility (x${scale.toFixed(2)})`,
+      color: COLORS.spy,
+      width: 1.5,
+      dash: "6 4",
+    },
+    {
+      key: "cash",
+      word: `cash ${(CASH_ANNUAL_RATE * 100).toFixed(2)}%/yr`,
+      color: COLORS.cash,
+      width: 1.5,
+      dash: "2 3",
+    },
+  ];
+}
 
 const DAY_MS = 86_400_000;
 
@@ -448,15 +502,18 @@ function pointTitle(
   const parts =
     `${date}: total ${total.toFixed(1)} bp, factor ${factor.toFixed(1)} bp, ` +
     `stock-specific ${idio.toFixed(1)} bp, cost ${cost.toFixed(1)} bp`;
-  if (spy === undefined && cash === undefined) return parts;
-  return (
-    `${parts}, S&P 500 ${(spy ?? 0).toFixed(1)} bp, ` +
-    `cash ${(cash ?? 0).toFixed(1)} bp`
-  );
+  const extras: string[] = [];
+  if (spy !== undefined) extras.push(`S&P 500 ${spy.toFixed(1)} bp`);
+  if (cash !== undefined) extras.push(`cash ${cash.toFixed(1)} bp`);
+  return extras.length ? `${parts}, ${extras.join(", ")}` : parts;
 }
 
-function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since?: string | null }) {
+export function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since?: string | null }) {
   const points = cumulativePoints(snapshot, since);
+  const series = seriesFor(spyVolScale(snapshot));
+  // The S&P is the one line the reader can take off the picture; it starts on.
+  const [spyOn, setSpyOn] = useState(true);
+  const shown = series.filter((line) => spyOn || line.key !== "spy");
   const { ref, width } = useChartWidth(680);
   if (points.length === 0) {
     return (
@@ -476,12 +533,14 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
     snapshot.monthly?.cadence_strip?.next_rebalance,
   );
   const frame = plotFrame(dates, width, height, pad);
+  // Only the lines that are drawn set the axis: hiding the S&P refits the plot
+  // to the book's own lines and cash rather than leaving them a quarter as tall.
   const values = points.flatMap((point) => [
     point.total,
     point.factor,
     point.idio,
     point.cost,
-    point.spy,
+    ...(spyOn ? [point.spy] : []),
     point.cash,
   ]);
   const axis = zeroAxis(Math.min(0, ...values), Math.max(0, ...values));
@@ -498,11 +557,13 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
     thinned(marks, (mark) => frame.x(mark.date), labelGap(frame, 112)).map((mark) => mark.date),
   );
   const last = points[points.length - 1];
-  const endLabels = SERIES.map((series) => ({
-    series,
-    value: last[series.key],
-    at: y(last[series.key]),
-  })).sort((a, b) => a.at - b.at);
+  const endLabels = shown
+    .map((line) => ({
+      series: line,
+      value: last[line.key],
+      at: y(last[line.key]),
+    }))
+    .sort((a, b) => a.at - b.at);
   for (let index = 1; index < endLabels.length; index += 1) {
     if (endLabels[index].at - endLabels[index - 1].at < 11) {
       endLabels[index].at = endLabels[index - 1].at + 11;
@@ -521,16 +582,42 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
   return (
     <div ref={ref} className="mt-1 w-full">
       <ul className="mb-1 flex flex-wrap gap-x-3 gap-y-1 text-[0.7rem] text-slate-600">
-        {SERIES.map((series) => (
-          <li key={series.key} data-legend={series.key} className="flex items-center gap-1">
-            <span
-              aria-hidden="true"
-              className="inline-block w-4"
-              style={{ background: series.color, height: series.width }}
-            />
-            {series.word}
-          </li>
-        ))}
+        {series.map((line) => {
+          const swatch = (
+            <>
+              <span
+                aria-hidden="true"
+                className="inline-block w-4"
+                style={{ background: line.color, height: line.width }}
+              />
+              {line.word}
+            </>
+          );
+          if (line.key !== "spy") {
+            return (
+              <li key={line.key} data-legend={line.key} className="flex items-center gap-1">
+                {swatch}
+              </li>
+            );
+          }
+          // The S&P can be taken off the picture and put back: the switch is the
+          // legend entry itself, so there is one place that names the line.
+          return (
+            <li key={line.key} data-legend={line.key}>
+              <button
+                type="button"
+                aria-pressed={spyOn}
+                data-legend-toggle="spy"
+                onClick={() => setSpyOn((on) => !on)}
+                className={`flex items-center gap-1 rounded px-0.5 ${
+                  spyOn ? "" : "text-slate-400 line-through"
+                }`}
+              >
+                {swatch}
+              </button>
+            </li>
+          );
+        })}
       </ul>
       <svg
         role="img"
@@ -634,7 +721,7 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
             ) : null}
           </g>
         ))}
-        {SERIES.map((series) => (
+        {shown.map((series) => (
           <path
             key={series.key}
             d={points
@@ -664,7 +751,7 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
             fill={label.series.color}
             data-line-label={label.series.key}
           >
-            {`${label.value >= 0 ? "+" : ""}${label.value.toFixed(0)}`}
+            {`${label.value >= 0 ? "+" : ""}${label.value.toFixed(1)}`}
           </text>
         ))}
         {points.map((point, index) => {
@@ -687,7 +774,7 @@ function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot; since
                   point.factor,
                   point.idio,
                   point.cost,
-                  point.spy,
+                  spyOn ? point.spy : undefined,
                   point.cash,
                 )}
               </title>
@@ -1647,14 +1734,22 @@ export function Overview({
           info={
             <>
               Each solid line is the running total of one part of the P&L, in basis points
-              of NAV, from the first live session. The total is the sum of factor,
+              of NAV. Each line starts at 0 on the close before its first counted session,
+              which here is the close before the first live session, so the first session
+              is counted. The total is the sum of factor,
               stock-specific and cost. The two broken lines are references and are not
-              parts of that sum: the S&P 500's own return, and cash at
-              {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year, over the same sessions.
-              The dashed vertical marks are rebalance closes, and the one on the right is
-              the next rebuild. Each line carries its latest value at its right end.
-              Example: cost is {bps(cumulative?.pnl_cost)} since go-live, and the last
-              session moved it {bps(latest?.pnl_cost)}.
+              parts of that sum: the S&P 500's own return{" "}
+              <em>scaled to the book's volatility</em> (its daily standard deviation over
+              the live sessions against the book's, x{spyVolScale(snapshot).toFixed(2)},
+              printed in the legend), and cash at
+              {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year, both over the same
+              sessions. The scale is one factor for every panel on the page. Press the
+              S&P's name in the legend to take the line off the picture and put it back;
+              the axis refits to what is drawn. The dashed vertical marks are rebalance
+              closes, and the one on the right is the next rebuild. Each line carries its
+              latest value at its right end. Example: cost is{" "}
+              {bps(cumulative?.pnl_cost)} since go-live, and the last session moved it{" "}
+              {bps(latest?.pnl_cost)}.
             </>
           }
         />
@@ -1675,10 +1770,13 @@ export function Overview({
             info={
               <>
                 The same running totals, started at the chosen close and re-based to zero
-                there, so a week of hold days is not flattened by the month before it. The
-                two broken lines are references, not parts of the total: the S&P 500 and
-                cash at {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year. The dashed
-                vertical marks are rebalance closes since the start.
+                there, so a week of hold days is not flattened by the month before it.
+                Each line starts at 0 on the close before its first counted session. The
+                two broken lines are references, not parts of the total: the S&P 500 at
+                the same volatility scale as the panel above (x
+                {spyVolScale(snapshot).toFixed(2)}) and cash at
+                {" "}{(CASH_ANNUAL_RATE * 100).toFixed(2)}% a year. The dashed vertical
+                marks are rebalance closes since the start.
               </>
             }
           />

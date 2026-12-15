@@ -795,14 +795,14 @@ describe("the 11-13 close, from the published block", () => {
   });
 
   it("12 draws round cumulative ticks", () => {
-    // The axis is shared with the two reference lines, so it now spans the S&P's
-    // own intra-window trough (-798.8 bp) as well as the book's -226.1 bp end: 250 bp
-    // steps from -1000 to 0, still round labels and still anchored at zero.
+    // The S&P is scaled to the book's own volatility (x0.13), the go-live panel
+    // counts its first live session, and cash carries 32 sessions: the axis spans
+    // -238.0 to +50.8, so 50 bp steps from -250 to +50, anchored at zero.
     render(<SnapshotView snapshot={REAL} now={new Date("2026-11-15T14:00:00Z")} />);
     const ticks = Array.from(
       document.querySelectorAll("[data-overview-cumulative] [data-gridline]"),
     ).map((node) => node.getAttribute("data-gridline"));
-    expect(ticks).toEqual(["-1000", "-750", "-500", "-250", "0"]);
+    expect(ticks).toEqual(["-250", "-200", "-150", "-100", "-50", "0", "50"]);
   });
 
   it("13 calls stock P&L stock-specific everywhere", () => {

@@ -5,11 +5,17 @@
 // enough to see, every bar is tall enough to read, the axis carries labels, and
 // the exposure bars speak in sector names rather than in codes.
 
-import { render } from "@testing-library/react";
+import { fireEvent, render } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 
 import { SnapshotView } from "./App";
-import { CASH_ANNUAL_RATE, cumulativePoints, exposureRows } from "./Overview";
+import {
+  CASH_ANNUAL_RATE,
+  CumulativeChart,
+  cumulativePoints,
+  exposureRows,
+  spyVolScale,
+} from "./Overview";
 import type { Snapshot } from "./types";
 import served from "../fixtures/snapshot_2026-10-30_evening.json";
 
@@ -64,20 +70,118 @@ describe("the overview charts", () => {
     const rows = [...(SERVED.attribution?.live?.daily ?? [])].sort((a, b) =>
       String(a.trade_date ?? "").localeCompare(String(b.trade_date ?? "")),
     );
+    const scale = spyVolScale(SERVED);
     const last = points[points.length - 1];
-    // The S&P line is the market's own return, compounded over the same sessions.
+    // The S&P line is the market's own return times the one volatility factor,
+    // over the go-live panel's counted sessions: every live session, the first
+    // included, because its zero is the close before that first session.
     const market = rows.reduce((sum, row) => sum + (row.market_return ?? 0), 0) * 1e4;
-    expect(last.spy).toBeCloseTo(market, 6);
-    // Cash accrues the stated rate over the same session count and nothing else.
+    expect(last.spy).toBeCloseTo(market * scale, 6);
+    // Cash accrues the stated rate over the same sessions and nothing else.
     const cash = (rows.length * CASH_ANNUAL_RATE * 1e4) / 252;
     expect(last.cash).toBeCloseTo(cash, 6);
-    // Both start where the book's series starts: same zero, same dates.
-    expect(points[0].spy).toBeCloseTo((rows[0].market_return ?? 0) * 1e4, 6);
+    // The go-live panel starts at zero on the close before the first live session,
+    // so its first plotted point already carries that first session's move.
+    expect(points[0].total).toBeCloseTo((rows[0].pnl_total ?? 0) * 1e4, 6);
+    expect(points[0].spy).toBeCloseTo((rows[0].market_return ?? 0) * 1e4 * scale, 6);
     expect(points[0].cash).toBeCloseTo((CASH_ANNUAL_RATE * 1e4) / 252, 6);
-    // And they are references: the total is still the attribution's own pnl_total,
-    // so neither line is folded into it however far the two of them run.
+    // And they are references: the total is still the attribution's own pnl_total
+    // over the same window, so neither line is folded into it.
     const total = rows.reduce((sum, row) => sum + (row.pnl_total ?? 0), 0) * 1e4;
     expect(last.total).toBeCloseTo(total, 6);
+  });
+
+  it("ends the go-live panel at the P&L since go-live card", () => {
+    render(<SnapshotView snapshot={SERVED} now={NOW} />);
+    const card = document.querySelector("[data-kpi='since'] .efb-stat")?.textContent?.trim() ?? "";
+    const label = document
+      .querySelector("[data-overview-cumulative='true'] [data-line-label='total']")
+      ?.textContent?.trim();
+    const points = cumulativePoints(SERVED);
+    const last = points[points.length - 1];
+    // The label is the card's own number, to one decimal in both places.
+    expect(label).toBe(`${last.total >= 0 ? "+" : ""}${last.total.toFixed(1)}`);
+    expect(`${label} bp`).toBe(card);
+    // And both are the attribution's own cumulative, so the first session is in.
+    const cumulative = SERVED.attribution?.live?.cumulative?.pnl_total ?? 0;
+    expect(last.total).toBeCloseTo(cumulative * 1e4, 6);
+    expect(card).toBe(`${cumulative >= 0 ? "+" : ""}${(cumulative * 1e4).toFixed(1)} bp`);
+  });
+
+  it("scales the S&P by the book's own volatility, one factor for every panel", () => {
+    const scale = spyVolScale(SERVED);
+    expect(scale).toBeGreaterThan(0);
+    expect(scale).toBeLessThan(1);
+    // The legend prints the live factor, and the same factor is in both panels:
+    // the since panel's S&P line is the go-live line's returns times the same scale.
+    render(<SnapshotView snapshot={SERVED} now={NOW} />);
+    const legend = document.querySelector("[data-legend='spy']");
+    expect(legend?.textContent).toContain(
+      `S&P 500, scaled to the book's volatility (x${scale.toFixed(2)})`,
+    );
+    const whole = cumulativePoints(SERVED);
+    const since = cumulativePoints(SERVED, "2026-10-15");
+    const ratio =
+      (since[since.length - 1].spy - since[0].spy) /
+      (whole[whole.length - 1].spy - whole[0].spy);
+    const rows = (SERVED.attribution?.live?.daily ?? []).map((r) => r.trade_date).sort();
+    const first = rows.findIndex((d) => String(d ?? "") >= "2026-10-15");
+    // Both panels scale by the same factor, so the since window is exactly the
+    // same slice of the go-live S&P line rather than being re-fitted to the window.
+    const slice = cumulativePoints(SERVED).slice(first);
+    expect(since[since.length - 1].spy - since[0].spy).toBeCloseTo(
+      slice[slice.length - 1].spy - slice[0].spy,
+      6,
+    );
+    expect(Number.isFinite(ratio)).toBe(true);
+  });
+
+  it("starts every line at zero on the since panel's first close", () => {
+    const since = cumulativePoints(SERVED, "2026-10-15");
+    expect(since[0].date).toBe("2026-10-15");
+    for (const key of ["total", "factor", "idio", "cost", "spy", "cash"] as const) {
+      expect(since[0][key]).toBe(0);
+    }
+  });
+
+  it("hides the S&P from its legend entry and refits the axis to what is drawn", () => {
+    // A book that barely moves against a steadily rising market of nearly constant
+    // daily return, so the scaled S&P sets the top of the axis only while drawn.
+    const dates = Array.from({ length: 12 }, (_, index) => `2026-01-${String(index + 5).padStart(2, "0")}`);
+    const rows = dates.map((date, index) => ({
+      trade_date: date,
+      pnl_total: index % 2 === 0 ? 0.000002 : -0.000002,
+      pnl_factor: 0,
+      pnl_idio: 0,
+      pnl_cost: 0,
+      market_return: 0.01 + (index % 2 === 0 ? 0.00002 : -0.00002),
+    }));
+    const snapshot = {
+      attribution: { live: { daily: rows } },
+      monthly: {},
+    } as unknown as Snapshot;
+    render(<CumulativeChart snapshot={snapshot} />);
+    const svg = () => document.querySelector("[data-overview-cumulative='true']") as SVGElement;
+    const ticksBefore = Array.from(svg().querySelectorAll("[data-gridline]")).map((n) =>
+      n.getAttribute("data-gridline"),
+    );
+    expect(svg().querySelector("[data-series='spy']")).toBeTruthy();
+    fireEvent.click(document.querySelector("[data-legend-toggle='spy']") as Element);
+    expect(svg().querySelector("[data-series='spy']")).toBeNull();
+    expect(svg().querySelectorAll("[data-series]").length).toBe(5);
+    expect(svg().querySelectorAll("[data-line-label]").length).toBe(5);
+    const ticksAfter = Array.from(svg().querySelectorAll("[data-gridline]")).map((n) =>
+      n.getAttribute("data-gridline"),
+    );
+    expect(ticksAfter).not.toEqual(ticksBefore);
+    expect(ticksAfter.length).toBeLessThan(ticksBefore.length);
+    fireEvent.click(document.querySelector("[data-legend-toggle='spy']") as Element);
+    expect(svg().querySelector("[data-series='spy']")).toBeTruthy();
+    expect(
+      Array.from(svg().querySelectorAll("[data-gridline]")).map((n) =>
+        n.getAttribute("data-gridline"),
+      ),
+    ).toEqual(ticksBefore);
   });
 
   it("labels each line at its right end with its latest value", () => {
@@ -95,7 +199,7 @@ describe("the overview charts", () => {
         | "spy"
         | "cash";
       expect(label.textContent?.trim()).toBe(
-        `${last[key] >= 0 ? "+" : ""}${last[key].toFixed(0)}`,
+        `${last[key] >= 0 ? "+" : ""}${last[key].toFixed(1)}`,
       );
       // Every label sits at the same place: the right end of the drawn line.
       expect(label.getAttribute("x")).toBe(labels[0].getAttribute("x"));
