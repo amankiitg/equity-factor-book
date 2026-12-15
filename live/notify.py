@@ -861,6 +861,21 @@ def _drift_guard_line(guard: dict[str, Any] | None) -> str | None:
     if before is None and threshold is None:
         return None
     fired = bool(guard.get("fired"))
+    # A factor the owner took out of the guard is still measured and still reported,
+    # so the owner can see what the trigger is no longer watching.
+    excluded = guard.get("excluded") or []
+    everything = guard.get("exposure_before_all")
+    aside = ""
+    if (
+        excluded
+        and everything is not None
+        and before is not None
+        and float(everything) > float(before) + 1e-9
+    ):
+        aside = (
+            f"; {', '.join(str(name) for name in excluded)} "
+            f"{_pct(everything)} is not guarded"
+        )
     legs = guard.get("legs") or []
     traded = [leg for leg in legs if isinstance(leg, dict) and leg.get("traded")]
     nav = guard.get("nav")
@@ -889,11 +904,14 @@ def _drift_guard_line(guard: dict[str, Any] | None) -> str | None:
         )
         return (
             "Drift guard: fired, worst exposure "
-            f"{_pct(before)} -> {_pct(after)}{tail}"
+            f"{_pct(before)} -> {_pct(after)}{tail}{aside}"
         )
     if threshold is not None:
-        return f"Drift guard: looked, {_pct(before)} of {_pct(threshold)}, not fired"
-    return f"Drift guard: looked, {_pct(before)}, not fired"
+        return (
+            f"Drift guard: looked, {_pct(before)} of {_pct(threshold)}, "
+            f"not fired{aside}"
+        )
+    return f"Drift guard: looked, {_pct(before)}, not fired{aside}"
 
 
 def _cadence_line(cadence: dict[str, Any] | None) -> str | None:

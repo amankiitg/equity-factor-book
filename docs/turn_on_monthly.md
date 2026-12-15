@@ -17,7 +17,7 @@ the `archive/research-daily-design` tag.
 |---|---|---|
 | `EFB_CADENCE` | `21` | sessions between rebalances. `1` or unset is the daily loop. |
 | `EFB_CADENCE_ANCHOR` | `<the first evening you set them>` — **`2026-10-22` if you set them before Thursday 2026-10-22 22:25 UTC** | the session the calendar counts from. The anchor is itself a rebalance, so the first evening after you set it is a full rebalance and the next one is 21 sessions later. |
-| `EFB_DRIFT_GUARD` | `0.05` | a fraction of NAV. On a hold day, if the book's worst factor exposure is past 5%, it re-hedges to neutral - and the exposure it reports is the one **after the $250 order minimum**, which is the exposure the book actually keeps. |
+| `EFB_DRIFT_GUARD` | `0.05` | a fraction of NAV. On a hold day, if the book's worst factor exposure is past 5%, it re-hedges to neutral - and the exposure it reports is the one **after the $250 order minimum**, which is the exposure the book actually keeps. **Reversal is measured and printed but never opens the correction** (2026-12-09): the first 22 guard evenings were six reversal firings to two momentum, and reversal exposure has no persistence - a breach reads 0.24% the next evening on expectation - while each firing cost about $130-180 in fill slippage. |
 | `EFB_HEDGE_MODE` | `cap_then_rehedge` | the hedge the book is built with. Default `exact`. |
 
 Set the anchor to **the session of the first evening you want a rebalance on**, not to

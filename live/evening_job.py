@@ -1024,12 +1024,48 @@ def restricted_correction(
     return delta
 
 
+#: The factor columns the guard does not measure and does not trade against.
+#:
+#: The 2026-12-09 study of the first 22 guard evenings (8 firings) found six of the
+#: eight were reversal, and that reversal exposure has no persistence at all: the
+#: next evening's book reads 0.64% - 0.045 x, so an 8.8% breach is back inside 5% by
+#: the next close in expectation (P(still past 5%) = 6%), while each firing cost
+#: about $130-180 of the book's own fill slippage. Reversal is measured and reported
+#: but never opens the correction. The decision is Aman's, 2026-12-09.
+GUARD_EXCLUDED = frozenset({"reversal"})
+
+
+def guard_columns(design: np.ndarray) -> np.ndarray | None:
+    """The design columns the guard measures against: every factor but the excluded ones.
+
+    The design's column order is `fx.ESTIMATED_NAMES` (see
+    `efb/race.py::_descriptor_design`), so the exclusion is by name rather than by
+    position. `None` means the matrix is not the shape that list describes and the
+    excluded column cannot be identified; the caller then leaves the book alone for
+    the night instead of trading against a design it cannot label.
+    """
+    from efb.models import fundamental as fx
+
+    names = list(fx.ESTIMATED_NAMES)
+    if design.ndim != 2 or design.shape[1] != len(names):
+        return None
+    return np.array([name not in GUARD_EXCLUDED for name in names], dtype=bool)
+
+
+def _guard_design(design: np.ndarray, columns: np.ndarray | None) -> np.ndarray:
+    """The columns the guard measures and corrects against."""
+    if columns is None:
+        return design
+    return design[:, np.asarray(columns, dtype=bool)]
+
+
 def _quiet_guard_block(
     weights: np.ndarray,
     design: np.ndarray,
     threshold: float,
     *,
     nav: float | None = None,
+    columns: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """The guard's reading on a night it looked and did not fire.
 
@@ -1038,11 +1074,18 @@ def _quiet_guard_block(
     asked". The message then had no guard line at all on a night the guard had run.
     The block is the reading: the worst exposure, the threshold it was measured
     against, no legs and no turnover.
+
+    `exposure_before` is measured on the columns the guard acts on. The number over
+    every column, excluded factors included, is kept beside it as
+    `exposure_before_all`, so dropping a factor from the trigger never hides it.
     """
-    before = worst_exposure(weights, design)
+    measured = _guard_design(design, columns)
+    before = worst_exposure(weights, measured)
     return {
         "fired": False,
         "exposure_before": float(before),
+        "exposure_before_all": float(worst_exposure(weights, design)),
+        "excluded": sorted(GUARD_EXCLUDED),
         "exposure_after": float(before),
         "threshold": float(threshold),
         "legs": [],
@@ -1066,6 +1109,7 @@ def _drift_guard_block(
     minimum: float = 0.0,
     floor: float = 0.025,
     max_rounds: int = 8,
+    columns: np.ndarray | None = None,
 ) -> dict[str, Any] | None:
     """The hold day's hedge refresh, when the book has drifted past the threshold.
 
@@ -1087,8 +1131,14 @@ def _drift_guard_block(
     after round, until the tradeable set stops changing - which is the third, and the
     one the book actually carries. A guard that traded nothing reports the exposure
     it started with rather than the one it computed.
+
+    `columns` is the mask of design columns the guard acts on (see `guard_columns`);
+    the excluded factors are carried through every number above but never open the
+    correction or the trigger, so the book is never moved to neutralise a factor the
+    owner took out. The block reports both readings when they differ.
     """
-    before = worst_exposure(weights, design)
+    measured = _guard_design(design, columns)
+    before = worst_exposure(weights, measured)
     if before <= threshold:
         return None
     # The correction is solved over the names the book **holds**. The minimum-norm
@@ -1097,9 +1147,9 @@ def _drift_guard_block(
     # a hold day's guard re-hedges the book in hand, it does not add to it.
     held = np.abs(weights) > 1e-12
     projected = apply_hedge_mode(
-        weights - restricted_correction(weights, design, held), design, specific
+        weights - restricted_correction(weights, measured, held), measured, specific
     )
-    projection_exposure = worst_exposure(projected, design)
+    projection_exposure = worst_exposure(projected, measured)
     delta = projected - weights
     rounds = 0
     dropped = 0
@@ -1107,7 +1157,7 @@ def _drift_guard_block(
     if nav is not None and minimum > 0.0:
         tradeable = (np.abs(delta) * float(nav) >= float(minimum)) & held
         dropped = int((~tradeable & (np.abs(delta) > 1e-14)).sum())
-        held_book, delivered = _held_after(weights, delta, tradeable, design)
+        held_book, delivered = _held_after(weights, delta, tradeable, measured)
         best = {
             "held": held_book,
             "after": delivered,
@@ -1121,13 +1171,13 @@ def _drift_guard_block(
             if best["after"] <= floor or not allowed.any():
                 break
             corrected = apply_hedge_mode(
-                weights - restricted_correction(weights, design, allowed),
-                design,
+                weights - restricted_correction(weights, measured, allowed),
+                measured,
                 specific,
             )
             delta = corrected - weights
             tradeable = (np.abs(delta) * float(nav) >= float(minimum)) & held
-            held_book, delivered = _held_after(weights, delta, tradeable, design)
+            held_book, delivered = _held_after(weights, delta, tradeable, measured)
             if delivered < best["after"] - 1e-12:
                 best = {
                     "held": held_book,
@@ -1198,6 +1248,8 @@ def _drift_guard_block(
         "fired": True,
         "threshold": threshold,
         "exposure_before": before,
+        "exposure_before_all": float(worst_exposure(weights, design)),
+        "excluded": sorted(GUARD_EXCLUDED),
         "exposure_projection": projection_exposure,
         "exposure_projection_tradeable": delivered,
         "exposure_after": after,
@@ -3029,25 +3081,41 @@ def build_proposal(
             guard_threshold if guard_threshold is not None else resolve_drift_guard()
         )
         if threshold is not None and len(weights):
-            guard_block = _drift_guard_block(
-                weights,
-                names,
-                design,
-                specific,
-                threshold,
-                nav=float(nav),
-                minimum=float(alpaca.DELTA_MIN_NOTIONAL),
-            )
-            if guard_block is None:
-                # It looked and left the book alone, which is an answer the owner has
-                # to be able to read without opening anything. `None` said nothing at
-                # all, so the 2026-11-05 message carried no guard line on a night the
-                # guard had in fact run.
+            # The guard acts on every factor except the ones the owner took out of it
+            # (reversal, after the 2026-12-09 study). The mask is resolved by name
+            # against the design's own column order; a design the names cannot label
+            # is left alone rather than corrected on a guess.
+            columns = guard_columns(design)
+            if columns is None:
+                logger.warning(
+                    "the drift guard cannot label the design's columns, so the "
+                    "excluded factor cannot be located: no correction is traded "
+                    "tonight, the book is held as it is"
+                )
                 guard_block = _quiet_guard_block(
                     weights, design, threshold, nav=float(nav)
                 )
             else:
-                weights = cast(np.ndarray, guard_block["weights"])
+                guard_block = _drift_guard_block(
+                    weights,
+                    names,
+                    design,
+                    specific,
+                    threshold,
+                    nav=float(nav),
+                    minimum=float(alpaca.DELTA_MIN_NOTIONAL),
+                    columns=columns,
+                )
+                if guard_block is None:
+                    # It looked and left the book alone, which is an answer the owner
+                    # has to be able to read without opening anything. `None` said
+                    # nothing at all, so the 2026-11-05 message carried no guard line
+                    # on a night the guard had in fact run.
+                    guard_block = _quiet_guard_block(
+                        weights, design, threshold, nav=float(nav), columns=columns
+                    )
+                else:
+                    weights = cast(np.ndarray, guard_block["weights"])
         gross_cap_bound = False
         full_decomposition = _decomposition(
             weights, design, factor_covariance, specific
