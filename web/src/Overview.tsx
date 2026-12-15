@@ -751,7 +751,7 @@ export function CumulativeChart({ snapshot, since = null }: { snapshot: Snapshot
             fill={label.series.color}
             data-line-label={label.series.key}
           >
-            {`${label.value >= 0 ? "+" : ""}${label.value.toFixed(0)}`}
+            {`${label.value >= 0 ? "+" : ""}${label.value.toFixed(1)}`}
           </text>
         ))}
         {points.map((point, index) => {
@@ -1734,8 +1734,9 @@ export function Overview({
           info={
             <>
               Each solid line is the running total of one part of the P&L, in basis points
-              of NAV, measured from the close before the first live session, so the first
-              session is counted. The total is the sum of factor,
+              of NAV. Each line starts at 0 on the close before its first counted session,
+              which here is the close before the first live session, so the first session
+              is counted. The total is the sum of factor,
               stock-specific and cost. The two broken lines are references and are not
               parts of that sum: the S&P 500's own return{" "}
               <em>scaled to the book's volatility</em> (its daily standard deviation over
@@ -1770,8 +1771,7 @@ export function Overview({
               <>
                 The same running totals, started at the chosen close and re-based to zero
                 there, so a week of hold days is not flattened by the month before it.
-                Every line starts at zero on that close, so that session's own move is
-                not counted: on the 11-23 close, 11-23's rally is before the window. The
+                Each line starts at 0 on the close before its first counted session. The
                 two broken lines are references, not parts of the total: the S&P 500 at
                 the same volatility scale as the panel above (x
                 {spyVolScale(snapshot).toFixed(2)}) and cash at

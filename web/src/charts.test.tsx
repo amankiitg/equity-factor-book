@@ -99,11 +99,9 @@ describe("the overview charts", () => {
       ?.textContent?.trim();
     const points = cumulativePoints(SERVED);
     const last = points[points.length - 1];
-    // The label is the card's own number: same sum, printed rounded to whole bp.
-    expect(label).toBe(`${last.total >= 0 ? "+" : ""}${last.total.toFixed(0)}`);
-    const cardValue = Number(card.replace(/[^0-9.+-]/g, ""));
-    expect(Number.isFinite(cardValue)).toBe(true);
-    expect(Math.abs(Number(label) - cardValue)).toBeLessThanOrEqual(0.5);
+    // The label is the card's own number, to one decimal in both places.
+    expect(label).toBe(`${last.total >= 0 ? "+" : ""}${last.total.toFixed(1)}`);
+    expect(`${label} bp`).toBe(card);
     // And both are the attribution's own cumulative, so the first session is in.
     const cumulative = SERVED.attribution?.live?.cumulative?.pnl_total ?? 0;
     expect(last.total).toBeCloseTo(cumulative * 1e4, 6);
@@ -201,7 +199,7 @@ describe("the overview charts", () => {
         | "spy"
         | "cash";
       expect(label.textContent?.trim()).toBe(
-        `${last[key] >= 0 ? "+" : ""}${last[key].toFixed(0)}`,
+        `${last[key] >= 0 ? "+" : ""}${last[key].toFixed(1)}`,
       );
       // Every label sits at the same place: the right end of the drawn line.
       expect(label.getAttribute("x")).toBe(labels[0].getAttribute("x"));
