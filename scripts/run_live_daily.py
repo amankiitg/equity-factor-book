@@ -1344,7 +1344,6 @@ def finish_run(
     init: bool = False,
     excluded_tonight: list[dict[str, Any]] | None = None,
     pending_acquisitions: list[dict[str, Any]] | None = None,
-    merger_flags: list[dict[str, Any]] | None = None,
     asset_check: dict[str, Any] | None = None,
     no_price: list[str] | None = None,
     no_risk: list[dict[str, Any]] | None = None,
@@ -1624,7 +1623,6 @@ def finish_run(
             )
         ),
         pending_acquisitions=pending_acquisitions or [],
-        merger_flags=merger_flags or [],
         asset_check=asset_check,
         # The guard's own reading, so a night it fired is in the message rather
         # than only on the page, and only when the reading is *this* close's: a run
