@@ -2181,3 +2181,58 @@ def test_the_exclusion_line_states_the_rule_and_not_only_the_names() -> None:
     # And a night with nothing dropped says nothing about it.
     quiet = notify.compose(status="ok", target_close="2026-10-30", dry_run=False)
     assert "no risk estimate" not in quiet
+
+
+def test_a_crash_before_the_error_path_still_emails_the_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """2026-12-16: the evening died with an unexpected keyword in its final
+    reporting call and no message went out. A run that raises before its own
+    error path must still send one error email and exit 1."""
+    monkeypatch.setattr(
+        run_live_daily, "datetime", _clock("2026-09-22T22:30:00+00:00")
+    )
+    sent: list[str] = []
+    monkeypatch.setenv(notify.API_KEY_ENV, FAKE_KEY)
+    monkeypatch.setenv(notify.TO_ENV, FAKE_TO)
+    monkeypatch.setattr(
+        notify, "post", lambda url, payload, headers=None: sent.append(payload["text"])
+    )
+
+    def _explode(*args: Any, **kwargs: Any) -> bool:
+        raise RuntimeError("the pre-flight read failed")
+
+    monkeypatch.setattr(run_live_daily, "already_ran", _explode)
+
+    assert run_live_daily.main() == 1
+    assert len(sent) == 1
+    assert sent[0].splitlines()[1] == f"EFB live book {SESSION}: error, the run failed"
+    assert "RuntimeError: the pre-flight read failed" in sent[0]
+
+
+def test_the_reporting_call_carries_the_merger_flags(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The success path passes merger_flags into finish_run, which hands them to
+    the message: 2026-12-16 crashed here because finish_run had no such keyword."""
+    import inspect
+
+    assert "merger_flags" in inspect.signature(run_live_daily.finish_run).parameters
+
+    captured: dict[str, Any] = {}
+
+    def _capture(**kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"status": notify.STATUS_SENT}
+
+    monkeypatch.setattr(notify, "notify_run", _capture)
+
+    flags = [{"ticker": "XYZ", "reason": "stock deal, record by hand"}]
+    run_live_daily.finish_run(
+        run_date=SESSION,
+        result={"job": "live_daily", "target_close": SESSION, "status": "ok", "inputs": {}, "failures": []},
+        status="ok",
+        dry_run=True,
+        merger_flags=flags,
+    )
+    assert captured.get("merger_flags") == flags

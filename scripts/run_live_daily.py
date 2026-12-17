@@ -1344,6 +1344,7 @@ def finish_run(
     init: bool = False,
     excluded_tonight: list[dict[str, Any]] | None = None,
     pending_acquisitions: list[dict[str, Any]] | None = None,
+    merger_flags: list[dict[str, Any]] | None = None,
     asset_check: dict[str, Any] | None = None,
     no_price: list[str] | None = None,
     no_risk: list[dict[str, Any]] | None = None,
@@ -1623,6 +1624,7 @@ def finish_run(
             )
         ),
         pending_acquisitions=pending_acquisitions or [],
+        merger_flags=merger_flags or [],
         asset_check=asset_check,
         # The guard's own reading, so a night it fired is in the message rather
         # than only on the page, and only when the reading is *this* close's: a run
@@ -1838,7 +1840,51 @@ def failed_run(
     )
 
 
+def _crash_report(exc: BaseException, run_date: str) -> int:
+    """Best effort ERROR message for a failure that escaped the run's own paths.
+
+    A run that dies before its error path is set up — a raise in a pre-flight
+    read, or a bad keyword in the final reporting call — would otherwise exit
+    non-zero in silence: the owner would see no email for an evening that may
+    already have sent orders (2026-12-16: three legs at the broker, no message).
+    This sends the plainest error there is and logs the traceback; it never
+    raises, so the process still exits 1.
+    """
+    from live import notify
+
+    detail = notify.scrub(f"{type(exc).__name__}: {exc}")[:200]
+    logger.error(
+        "live daily crashed outside its error path\n%s", notify.scrub_traceback(exc)
+    )
+    try:
+        dry_run = resolve_dry_run(os.environ.get("EFB_DRY_RUN"))
+    except Exception:  # noqa: BLE001 - the message goes out either way
+        dry_run = True
+    try:
+        notify.notify_run(
+            status=ERROR_STATUS,
+            target_close=run_date,
+            dry_run=dry_run,
+            detail=detail,
+            error_type=type(exc).__name__,
+        )
+    except Exception as again:  # noqa: BLE001 - nothing left to try
+        logger.error(
+            "the crash message could not be sent either\n%s",
+            notify.scrub_traceback(again),
+        )
+    return 1
+
+
 def main() -> int:
+    run_date = datetime.now(UTC).date().isoformat()
+    try:
+        return _main(run_date)
+    except BaseException as exc:  # noqa: BLE001 - a crash must still be told
+        return _crash_report(exc, run_date)
+
+
+def _main(run_date: str) -> int:
     from live import (
         corporate_actions,
         evening_job,
@@ -1851,8 +1897,6 @@ def main() -> int:
         staleness,
         store,
     )
-
-    run_date = datetime.now(UTC).date().isoformat()
     # The exchange's own calendar decides first, because a shut market has no
     # close to price: no seed, no extension, no gate, no book. The check is
     # before `already_ran` so a holiday is recognised without needing the store
