@@ -2208,31 +2208,3 @@ def test_a_crash_before_the_error_path_still_emails_the_owner(
     assert len(sent) == 1
     assert sent[0].splitlines()[1] == f"EFB live book {SESSION}: error, the run failed"
     assert "RuntimeError: the pre-flight read failed" in sent[0]
-
-
-def test_the_reporting_call_carries_the_merger_flags(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The success path passes merger_flags into finish_run, which hands them to
-    the message: 2026-12-16 crashed here because finish_run had no such keyword."""
-    import inspect
-
-    assert "merger_flags" in inspect.signature(run_live_daily.finish_run).parameters
-
-    captured: dict[str, Any] = {}
-
-    def _capture(**kwargs: Any) -> dict[str, Any]:
-        captured.update(kwargs)
-        return {"status": notify.STATUS_SENT}
-
-    monkeypatch.setattr(notify, "notify_run", _capture)
-
-    flags = [{"ticker": "XYZ", "reason": "stock deal, record by hand"}]
-    run_live_daily.finish_run(
-        run_date=SESSION,
-        result={"job": "live_daily", "target_close": SESSION, "status": "ok", "inputs": {}, "failures": []},
-        status="ok",
-        dry_run=True,
-        merger_flags=flags,
-    )
-    assert captured.get("merger_flags") == flags

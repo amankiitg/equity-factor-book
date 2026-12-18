@@ -482,53 +482,6 @@ def merger_reason(
     return held.get(key, "")
 
 
-def merger_announcements(
-    *,
-    client: Any = None,
-    window_days: int = 90,
-    cache: dict[str, Any] | None = None,
-) -> list[Any]:
-    """The broker's merger announcements for the window, read once per cache.
-
-    The raw records, for the callers that need the terms and the dates rather than
-    the one sentence the mail carries: `live.pending_deals` reads this to decide
-    which names are pending targets and which rows a completion needs. One request
-    for the window whatever the symbol count, and a failed read is an empty list with
-    a note - a warning about a deal must never stop an evening, the same rule
-    `pending_acquisitions` already follows.
-    """
-    if client is None:
-        return []
-    held = {} if cache is None else cache
-    if "rows" not in held:
-        try:
-            from datetime import datetime, timedelta
-
-            from alpaca.trading.enums import CorporateActionType  # type: ignore
-            from alpaca.trading.requests import (  # type: ignore
-                GetCorporateAnnouncementsRequest,
-            )
-
-            until = datetime.now(UTC).date()
-            since = until - timedelta(days=int(window_days))
-            records = client.get_corporate_announcements(
-                GetCorporateAnnouncementsRequest(
-                    ca_types=[CorporateActionType.MERGER],
-                    since=since,
-                    until=until,
-                )
-            )
-            held["rows"] = list(records or [])
-        except Exception as exc:  # noqa: BLE001 - a note, never a step
-            logger.warning(
-                "the broker's merger announcements could not be read (%s), so "
-                "nothing is known about pending deals tonight",
-                type(exc).__name__,
-            )
-            held["rows"] = []
-    return list(held["rows"])
-
-
 def pending_acquisitions(
     symbols: Iterable[str],
     *,
@@ -553,12 +506,36 @@ def pending_acquisitions(
     wanted = {str(symbol).upper().strip() for symbol in symbols if str(symbol).strip()}
     if not wanted or client is None:
         return []
-    records = merger_announcements(
-        client=client, window_days=window_days, cache=cache
-    )
+    held = {} if cache is None else cache
+    if "rows" not in held:
+        try:
+            from datetime import datetime, timedelta
+
+            from alpaca.trading.enums import CorporateActionType  # type: ignore
+            from alpaca.trading.requests import (  # type: ignore
+                GetCorporateAnnouncementsRequest,
+            )
+
+            until = datetime.now(UTC).date()
+            since = until - timedelta(days=int(window_days))
+            records = client.get_corporate_announcements(
+                GetCorporateAnnouncementsRequest(
+                    ca_types=[CorporateActionType.MERGER],
+                    since=since,
+                    until=until,
+                )
+            )
+            held["rows"] = list(records or [])
+        except Exception as exc:  # noqa: BLE001 - a note, never a step
+            logger.warning(
+                "the broker's merger announcements could not be read (%s), so the "
+                "message says nothing about pending acquisitions",
+                type(exc).__name__,
+            )
+            held["rows"] = []
     out: list[dict[str, Any]] = []
     seen: set[tuple[str, str]] = set()
-    for record in records:
+    for record in held["rows"]:
         target = str(getattr(record, "target_symbol", "") or "").upper()
         acquirer = str(getattr(record, "initiating_symbol", "") or "").upper()
         if target not in wanted and acquirer not in wanted:
